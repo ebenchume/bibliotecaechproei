@@ -83,11 +83,39 @@ async function fetchWithRetry(url: string, options: RequestInit): Promise<Respon
   }
 }
 
+async function describeHtmlResponse(res: Response): Promise<string> {
+  let title = '';
+  try {
+    const text = await res.text();
+    const match = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (match && match[1]) {
+      title = match[1].replace(/\s+/g, ' ').trim().slice(0, 60);
+    }
+  } catch {
+    // ignore body read errors
+  }
+  const serverHeader = res.headers.get('server') || '';
+  const contentType = (res.headers.get('content-type') || '').split(';')[0] || '';
+  const parts = [
+    typeof window !== 'undefined' ? `host: ${window.location.host}` : '',
+    `http: ${res.status}`,
+    contentType ? `tipo: ${contentType}` : '',
+    serverHeader ? `srv: ${serverHeader}` : '',
+    title ? `página: "${title}"` : '',
+  ].filter(Boolean);
+  return parts.length > 0 ? ` [${parts.join(', ')}]` : '';
+}
+
 export async function apiFetch<T = unknown>(
   url: string,
   options: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
+  const method = (options.method || 'GET').toUpperCase();
+
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
 
   if (currentToken) {
     headers.set('Authorization', `Bearer ${currentToken}`);
@@ -97,7 +125,17 @@ export async function apiFetch<T = unknown>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetchWithRetry(url, { ...options, headers });
+  let res = await fetchWithRetry(url, { ...options, headers });
+
+  // Retry once on unexpected HTML for idempotent GET requests (e.g. during server warmup)
+  if (
+    method === 'GET' &&
+    res.ok &&
+    !(res.headers.get('content-type') || '').includes('application/json')
+  ) {
+    await new Promise((r) => setTimeout(r, 600));
+    res = await fetchWithRetry(url, { ...options, headers });
+  }
 
   if (!res.ok) {
     let message = '';
@@ -135,8 +173,9 @@ export async function apiFetch<T = unknown>(
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
+    const diag = await describeHtmlResponse(res);
     throw new ApiError(
-      `O servidor devolveu uma página HTML em vez de dados JSON (em ${url.split('?')[0]}). Recarregue a página e tente novamente.`,
+      `O servidor devolveu uma página HTML em vez de dados JSON (em ${url.split('?')[0]}). Recarregue a página e tente novamente.${diag}`,
       res.status || 502,
       true,
     );
