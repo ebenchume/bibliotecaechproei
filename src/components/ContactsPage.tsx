@@ -62,11 +62,21 @@ export function ContactsPage({ user }: ContactsPageProps) {
               </li>
               <li className="flex items-start gap-3">
                 <Phone className="h-4.5 w-4.5 text-blue-700 shrink-0 mt-0.5" />
-                <span>Balcão da Biblioteca (atendimento presencial escolar)</span>
+                <a
+                  href="tel:827473434"
+                  className="font-mono text-slate-800 hover:text-blue-700 hover:underline transition-colors"
+                >
+                  827473434
+                </a>
               </li>
               <li className="flex items-start gap-3">
                 <Mail className="h-4.5 w-4.5 text-blue-700 shrink-0 mt-0.5" />
-                <span>biblioteca@echpro.ei (contacto de referência)</span>
+                <a
+                  href="mailto:ebenchume@sapo.mz"
+                  className="text-slate-800 hover:text-blue-700 hover:underline transition-colors break-all"
+                >
+                  ebenchume@sapo.mz
+                </a>
               </li>
             </ul>
           </div>
