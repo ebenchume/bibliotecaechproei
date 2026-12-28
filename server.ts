@@ -266,7 +266,7 @@ async function startServer() {
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // Basic security headers (no X-Frame-Options so AI Studio preview iframe works)
   app.use((_req, res, next) => {
@@ -2272,8 +2272,13 @@ async function startServer() {
     },
   );
 
-  // Catch multer errors cleanly in Portuguese
-  app.use((err: Error, _req: Request, res: Response, next: express.NextFunction) => {
+  // Ensure unmatched /api/* routes return JSON 404 instead of SPA index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Rota da API não encontrada.' });
+  });
+
+  // Catch multer, body-parser, and unexpected errors cleanly in JSON
+  app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
       res.status(400).json({
         error:
@@ -2283,12 +2288,27 @@ async function startServer() {
       });
       return;
     }
+    if (err.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Formato JSON inválido no pedido enviado.' });
+      return;
+    }
+    if (err.type === 'entity.too.large') {
+      res.status(413).json({ error: 'Os dados enviados excedem o limite máximo permitido (2 MB).' });
+      return;
+    }
     if (
       err.message === 'Apenas ficheiros PDF são permitidos.' ||
       err.message === 'A capa deve ser uma imagem JPG, PNG ou WebP.' ||
       err.message === 'Campo de ficheiro não permitido.'
     ) {
       res.status(400).json({ error: err.message });
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      console.error('Unhandled API error:', err);
+      res.status(err.status && err.status >= 400 ? err.status : 500).json({
+        error: 'Ocorreu um erro interno no servidor.',
+      });
       return;
     }
     next(err);
