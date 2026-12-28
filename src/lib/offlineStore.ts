@@ -31,6 +31,7 @@ export interface OfflineProgressRecord {
   bookId: number;
   lastPage: number;
   updatedAt: string;
+  pendingSync?: boolean;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -122,7 +123,21 @@ export async function removeOfflineBook(bookId: number): Promise<void> {
   });
 }
 
-export async function saveOfflineProgress(bookId: number, lastPage: number): Promise<void> {
+export async function clearAllOfflineBooks(): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_BOOKS, 'readwrite');
+    tx.objectStore(STORE_BOOKS).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Erro ao limpar cache offline.'));
+  });
+}
+
+export async function saveOfflineProgress(
+  bookId: number,
+  lastPage: number,
+  pendingSync = true,
+): Promise<void> {
   try {
     const db = await openDb();
     return new Promise((resolve) => {
@@ -131,10 +146,21 @@ export async function saveOfflineProgress(bookId: number, lastPage: number): Pro
         bookId,
         lastPage,
         updatedAt: new Date().toISOString(),
+        pendingSync,
       } satisfies OfflineProgressRecord);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
+  } catch {
+    // ignore
+  }
+}
+
+export async function markOfflineProgressSynced(bookId: number): Promise<void> {
+  try {
+    const existing = await getOfflineProgress(bookId);
+    if (!existing || !existing.pendingSync) return;
+    await saveOfflineProgress(bookId, existing.lastPage, false);
   } catch {
     // ignore
   }
@@ -152,4 +178,41 @@ export async function getOfflineProgress(bookId: number): Promise<OfflineProgres
   } catch {
     return null;
   }
+}
+
+export async function getPendingProgressRecords(): Promise<OfflineProgressRecord[]> {
+  try {
+    const db = await openDb();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_PROGRESS, 'readonly');
+      const req = tx.objectStore(STORE_PROGRESS).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as OfflineProgressRecord[]) ?? [];
+        resolve(rows.filter((row) => row.pendingSync === true && row.lastPage > 0));
+      };
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function syncPendingOfflineProgress(
+  pushFn: (bookId: number, lastPage: number) => Promise<void>,
+): Promise<number> {
+  if (!navigator.onLine) return 0;
+  const pending = await getPendingProgressRecords();
+  let syncedCount = 0;
+
+  for (const record of pending) {
+    try {
+      await pushFn(record.bookId, record.lastPage);
+      await markOfflineProgressSynced(record.bookId);
+      syncedCount += 1;
+    } catch {
+      // Leave pendingSync=true for the next reconnection
+    }
+  }
+
+  return syncedCount;
 }

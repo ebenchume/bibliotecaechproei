@@ -51,6 +51,7 @@ export interface BookItem {
   lastPage: number;
   saved: boolean;
   bookmarks?: BookmarkItem[];
+  notes?: ReadingNoteItem[];
   recommendations: Recommendation[];
 }
 
@@ -92,6 +93,7 @@ export interface MyLibraryResponse {
     };
   }>;
   bookmarks: BookmarkItem[];
+  notes?: ReadingNoteItem[];
 }
 
 export interface SuggestionItem {
@@ -116,6 +118,89 @@ export interface ContactMessageItem {
   createdAt: string;
 }
 
+export interface ReadingNoteItem {
+  id: number;
+  bookId: number;
+  bookTitle?: string;
+  page: number;
+  content: string;
+  createdAt: string;
+}
+
+export interface ReadingListBookItem {
+  itemId: number;
+  bookId: number;
+  title: string;
+  author: string;
+  grade: string;
+  subject: string;
+  coverUrl: string;
+  note: string;
+}
+
+export interface ReadingListItem {
+  id: number;
+  teacherId: number;
+  teacherName: string;
+  title: string;
+  grade: string;
+  classGroup: string;
+  trimester: string;
+  subject: string;
+  description: string;
+  createdAt: string;
+  items: ReadingListBookItem[];
+}
+
+export interface AnnouncementItem {
+  id: number;
+  title: string;
+  body: string;
+  pinned: boolean;
+  createdAt: string;
+}
+
+export interface CatalogOptionItem {
+  id: number;
+  kind: 'subject' | 'category';
+  name: string;
+}
+
+export interface CatalogOptionsResponse {
+  subjects: CatalogOptionItem[];
+  categories: CatalogOptionItem[];
+}
+
+export interface ReadingReportsResponse {
+  totalReads: number;
+  totalBooks: number;
+  bySubject: Array<{ subject: string; reads: number; books: number }>;
+  byGrade: Array<{ grade: string; reads: number; books: number }>;
+  topBooks: Array<{
+    id: number;
+    title: string;
+    author: string;
+    grade: string;
+    subject: string;
+    category: string;
+    readCount: number;
+  }>;
+}
+
+export interface CsvImportResult {
+  created: Array<{
+    studentNumber: string;
+    fullName: string;
+    grade: string;
+    tempPassword?: string;
+  }>;
+  skipped: Array<{
+    line: number;
+    studentNumber: string;
+    reason: string;
+  }>;
+}
+
 export interface AdminStats {
   totalBooks: number;
   totalUsers: number;
@@ -134,6 +219,8 @@ export type PageRoute =
 
 export const GRADES = ['8.ª', '9.ª', '10.ª', '11.ª', '12.ª'] as const;
 
+export const TRIMESTERS = ['1.º Trimestre', '2.º Trimestre', '3.º Trimestre'] as const;
+
 export const SUBJECTS = [
   'Português',
   'Matemática',
@@ -149,11 +236,20 @@ export const SUBJECTS = [
 
 export const CATEGORIES = [
   'Manuais',
+  'Exames',
+  'Fichas de apoio',
   'Romances',
   'Contos',
   'Poesia',
   'Cultura Geral',
 ] as const;
+
+export const EXAM_CATEGORIES = ['Exames', 'Fichas de apoio'] as const;
+
+export function isExamCategory(category: string): boolean {
+  const norm = category.toLowerCase();
+  return norm.includes('exame') || norm.includes('ficha');
+}
 
 export const DAILY_READING_CATEGORIES = [
   'Romances',

@@ -29,6 +29,17 @@ export const sessions = pgTable('sessions', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const catalogOptions = pgTable(
+  'catalog_options',
+  {
+    id: serial('id').primaryKey(),
+    kind: text('kind').notNull(), // 'subject' | 'category'
+    name: text('name').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('catalog_options_kind_name_idx').on(table.kind, table.name)],
+);
+
 export const books = pgTable('books', {
   id: serial('id').primaryKey(),
   title: text('title').notNull(),
@@ -65,6 +76,36 @@ export const recommendations = pgTable('recommendations', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const readingLists = pgTable('reading_lists', {
+  id: serial('id').primaryKey(),
+  teacherId: integer('teacher_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  title: text('title').notNull(),
+  grade: text('grade').notNull(),
+  classGroup: text('class_group').notNull().default(''), // ex.: "10.ª B"
+  trimester: text('trimester').notNull().default('1.º Trimestre'),
+  subject: text('subject').notNull().default(''),
+  description: text('description').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const readingListItems = pgTable(
+  'reading_list_items',
+  {
+    id: serial('id').primaryKey(),
+    listId: integer('list_id')
+      .references(() => readingLists.id, { onDelete: 'cascade' })
+      .notNull(),
+    bookId: integer('book_id')
+      .references(() => books.id, { onDelete: 'cascade' })
+      .notNull(),
+    note: text('note').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('reading_list_items_list_book_idx').on(table.listId, table.bookId)],
+);
+
 export const readingProgress = pgTable(
   'reading_progress',
   {
@@ -92,6 +133,28 @@ export const bookmarks = pgTable('bookmarks', {
     .notNull(),
   page: integer('page').notNull(),
   label: text('label').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const readingNotes = pgTable('reading_notes', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  bookId: integer('book_id')
+    .references(() => books.id, { onDelete: 'cascade' })
+    .notNull(),
+  page: integer('page').notNull(),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const announcements = pgTable('announcements', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  pinned: boolean('pinned').notNull().default(false),
+  authorId: integer('author_id').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

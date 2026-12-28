@@ -499,6 +499,51 @@ export const SAMPLE_BOOKS: PdfBookSpec[] = [
       },
     ],
   },
+  {
+    filename: 'exame-modelo-matematica-12.pdf',
+    title: 'Exame Modelo de Matematica - 12a Classe',
+    subtitle: 'Proposta de preparacao com guia de correccao passo a passo',
+    author: 'Comissao de Matematica - echpro, ei',
+    grade: '12a',
+    subject: 'Matematica',
+    license: 'Licenca aberta (CC BY-NC-SA 4.0)',
+    source: 'Ficha ficticia de preparacao de exames elaborada para a Escola Secundaria echpro, ei.',
+    pages: [
+      {
+        chapter: 'Grupo I',
+        heading: 'Equacoes Exponenciais e Logaritmicas',
+        paragraphs: [
+          '1. Resolva em R a equacao exponencial: 2^(x+1) = 32.',
+          '2. Calcule o valor numerico de log2(16) + log3(9) - log10(100).',
+          '3. Determine o dominio da funcao h(x) = log2(x - 4) e represente o intervalo solucao.',
+        ],
+        callout: {
+          title: 'Dica de revisao',
+          body: 'Escreva sempre ambos os membros na mesma base nas equacoes exponenciais e verifique as condicoes de existencia dos logaritmos.',
+        },
+      },
+      {
+        chapter: 'Grupo II',
+        heading: 'Sucessoes e Limites',
+        paragraphs: [
+          '4. Dada a progressao aritmetica (3, 7, 11, ...), calcule o 20o termo e a soma dos primeiros 15 termos.',
+          '5. Calcule o limite quando n tende para infinito de (3n^2 + 5) / (n^2 - 2n).',
+          '6. Explique com um exemplo simples a diferenca entre uma progressao aritmetica e uma progressao geometrica.',
+        ],
+      },
+      {
+        chapter: 'Guia de Correccao',
+        heading: 'Resolucoes Resumidas',
+        paragraphs: [
+          'Questao 1: 2^(x+1) = 2^5 => x + 1 = 5 => x = 4.',
+          'Questao 2: log2(16) = 4; log3(9) = 2; log10(100) = 2. Resultado: 4 + 2 - 2 = 4.',
+          'Questao 3: x - 4 > 0 => x > 4, logo D = ]4, +infinito[.',
+          'Questao 4: a20 = 3 + 19 x 4 = 79. Soma dos 15 primeiros: a15 = 3 + 14 x 4 = 59; S15 = (3 + 59) x 15 / 2 = 465.',
+          'Questao 5: Dividindo numerador e denominador por n^2, o limite e igual a 3.',
+        ],
+      },
+    ],
+  },
 ];
 
 export async function ensureSamplePdfs(): Promise<

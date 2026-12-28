@@ -1,9 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Search } from 'lucide-react';
+import { ArrowRight, Megaphone, Search } from 'lucide-react';
 import {
   GRADES,
   isDailyReadingCategory,
+  isExamCategory,
+  type AnnouncementItem,
   type BookItem,
+  type ReadingListItem,
   type User,
 } from '../types.ts';
 import { BookCard } from './BookCard.tsx';
@@ -14,6 +17,8 @@ interface HomePageProps {
   user: User;
   books: BookItem[];
   offlineIds: Set<number>;
+  announcements?: AnnouncementItem[];
+  readingLists?: ReadingListItem[];
   onOpenBook: (bookId: number) => void;
   onReadBook: (bookId: number) => void;
   onGoToCatalog: (filters?: {
@@ -28,6 +33,8 @@ export function HomePage({
   user,
   books,
   offlineIds,
+  announcements = [],
+  readingLists = [],
   onOpenBook,
   onReadBook,
   onGoToCatalog,
@@ -45,6 +52,7 @@ export function HomePage({
   const otherGradeBooks = user.grade
     ? books.filter((b) => b.grade !== user.grade && b.grade !== 'Todas')
     : books;
+  const examBooks = books.filter((b) => isExamCategory(b.category));
   const dailyReadingBooks = books.filter((b) => isDailyReadingCategory(b.category));
   const inProgressBooks = books.filter((b) => b.lastPage > 0).slice(0, 3);
   const newBooks = books.filter((b) => b.isNew).slice(0, 4);
@@ -109,6 +117,13 @@ export function HomePage({
             })}
             <button
               type="button"
+              onClick={() => onGoToCatalog({ mode: 'exames', grade: 'Todas' })}
+              className="min-h-[38px] rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 text-sm font-medium text-blue-800 transition-colors hover:bg-blue-100 whitespace-nowrap cursor-pointer"
+            >
+              Exames e fichas
+            </button>
+            <button
+              type="button"
               onClick={() => onGoToCatalog({ mode: 'leitura-diaria', grade: 'Todas' })}
               className="min-h-[38px] rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 text-sm font-medium text-blue-800 transition-colors hover:bg-blue-100 whitespace-nowrap cursor-pointer"
             >
@@ -117,6 +132,29 @@ export function HomePage({
           </div>
         </div>
       </section>
+
+      {/* Library announcements */}
+      {announcements.length > 0 && (
+        <section className="rounded-2xl border border-blue-200 bg-white p-5 sm:p-6 space-y-3">
+          <div className="flex items-center gap-2 text-blue-800">
+            <Megaphone className="h-4.5 w-4.5 shrink-0" />
+            <h2 className="text-base font-bold text-slate-900">Avisos da biblioteca</h2>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {announcements.slice(0, 3).map((item) => (
+              <div key={item.id} className="py-2.5 first:pt-0 last:pb-0">
+                <p className="text-sm font-semibold text-slate-900">
+                  {item.title}
+                  {item.pinned && (
+                    <span className="ml-2 text-xs font-medium text-blue-700">· Destaque</span>
+                  )}
+                </p>
+                <p className="mt-0.5 text-sm text-slate-600 leading-relaxed">{item.body}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Continue reading */}
       {inProgressBooks.length > 0 && (
@@ -258,6 +296,90 @@ export function HomePage({
           </div>
         )}
       </section>
+
+      {/* Exames e fichas de apoio */}
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Exames e fichas de apoio</h2>
+            <p className="text-sm text-slate-600">
+              Provas passadas e guias de correcção para revisão, sobretudo da 10.ª e 12.ª classe.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onGoToCatalog({ mode: 'exames', grade: 'Todas' })}
+            className="text-sm font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ver exames e fichas
+          </button>
+        </div>
+        {examBooks.length > 0 ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
+            {examBooks.slice(0, 4).map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                isOfflineReady={offlineIds.has(book.id)}
+                onOpen={onOpenBook}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
+            Os exames passados e guias de correcção publicados pela escola aparecerão aqui.
+          </div>
+        )}
+      </section>
+
+      {/* Listas de leitura do professor */}
+      {readingLists.length > 0 && (
+        <section>
+          <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Listas de leitura do professor</h2>
+              <p className="text-sm text-slate-600">
+                Selecções organizadas por trimestre e turma.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onGoToCatalog({ mode: 'listas', grade: 'Todas' })}
+              className="text-sm font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Ver todas as listas
+            </button>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {readingLists.slice(0, 2).map((list) => (
+              <div
+                key={list.id}
+                className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col gap-2"
+              >
+                <p className="text-xs font-medium text-blue-700">
+                  {list.trimester} · {list.grade} Classe
+                  {list.classGroup ? ` (${list.classGroup})` : ''}
+                </p>
+                <h3 className="text-base font-bold text-slate-900">{list.title}</h3>
+                <p className="text-xs text-slate-600">
+                  Prof. {list.teacherName} ·{' '}
+                  <span className="tabular-nums">
+                    {list.items.length} {list.items.length === 1 ? 'livro' : 'livros'}
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onGoToCatalog({ mode: 'listas', grade: list.grade })}
+                  className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline cursor-pointer w-fit"
+                >
+                  Abrir lista
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Recomendados pelo professor */}
       <section>

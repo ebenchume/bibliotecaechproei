@@ -1,5 +1,17 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Copy,
+  Download,
+  Image as ImageIcon,
+  KeyRound,
+  Megaphone,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import {
   CATEGORIES,
@@ -8,9 +20,15 @@ import {
   GRADES,
   LICENSE_TYPES,
   SUBJECTS,
+  TRIMESTERS,
   type AdminStats,
+  type AnnouncementItem,
   type BookItem,
+  type CatalogOptionItem,
   type ContactMessageItem,
+  type CsvImportResult,
+  type ReadingListItem,
+  type ReadingReportsResponse,
   type SuggestionItem,
   type User,
   type UserRole,
@@ -19,19 +37,89 @@ import {
 interface AdminPanelPageProps {
   user: User;
   books: BookItem[];
+  subjectOptions?: CatalogOptionItem[];
+  categoryOptions?: CatalogOptionItem[];
+  announcements?: AnnouncementItem[];
+  readingLists?: ReadingListItem[];
   onRefreshBooks: () => Promise<void>;
+  onRefreshMeta?: () => Promise<void>;
 }
 
-type PanelTab = 'livros' | 'sugestoes' | 'utilizadores' | 'mensagens';
+type PanelTab =
+  | 'livros'
+  | 'listas'
+  | 'relatorios'
+  | 'sugestoes'
+  | 'utilizadores'
+  | 'avisos'
+  | 'disciplinas'
+  | 'mensagens';
 
-export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPageProps) {
+const HEAVY_PDF_BYTES = 3 * 1024 * 1024; // 3 MB
+
+async function resizeCoverImage(file: File): Promise<File> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxWidth = 480;
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const targetWidth = Math.max(1, Math.round(img.width * scale));
+      const targetHeight = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          const safeBase = file.name.replace(/\.[^.]+$/, '') || 'capa';
+          resolve(new File([blob], `${safeBase}.jpg`, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        0.8,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.src = objectUrl;
+  });
+}
+
+export function AdminPanelPage({
+  user,
+  books,
+  subjectOptions = [],
+  categoryOptions = [],
+  announcements = [],
+  readingLists = [],
+  onRefreshBooks,
+  onRefreshMeta,
+}: AdminPanelPageProps) {
   const isAdmin = user.role === 'admin';
-  const [tab, setTab] = useState<PanelTab>(isAdmin ? 'livros' : 'sugestoes');
+  const [tab, setTab] = useState<PanelTab>(isAdmin ? 'livros' : 'listas');
+
+  const subjectNames =
+    subjectOptions.length > 0 ? subjectOptions.map((s) => s.name) : [...SUBJECTS];
+  const categoryNames =
+    categoryOptions.length > 0 ? categoryOptions.map((c) => c.name) : [...CATEGORIES];
 
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [usersList, setUsersList] = useState<User[]>([]);
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
   const [messages, setMessages] = useState<ContactMessageItem[]>([]);
+  const [reports, setReports] = useState<ReadingReportsResponse | null>(null);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
@@ -41,10 +129,12 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
   const [bookAuthor, setBookAuthor] = useState('');
   const [bookDescription, setBookDescription] = useState('');
   const [bookGrade, setBookGrade] = useState('10.ª');
-  const [bookSubject, setBookSubject] = useState('Português');
-  const [bookCategory, setBookCategory] = useState('Manuais');
+  const [bookSubject, setBookSubject] = useState(subjectNames[0] || 'Português');
+  const [bookCategory, setBookCategory] = useState(categoryNames[0] || 'Manuais');
   const [bookKeywords, setBookKeywords] = useState('');
   const [bookCoverUrl, setBookCoverUrl] = useState('');
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverPreview, setCoverPreview] = useState('');
   const [bookLicense, setBookLicense] = useState<string>(LICENSE_TYPES[1]);
   const [bookSource, setBookSource] = useState('');
   const [bookAllowDownload, setBookAllowDownload] = useState(false);
@@ -52,11 +142,21 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [savingBook, setSavingBook] = useState(false);
 
+  // Reading lists (Professor & Admin)
+  const [listTitle, setListTitle] = useState('');
+  const [listGrade, setListGrade] = useState('10.ª');
+  const [listClassGroup, setListClassGroup] = useState('');
+  const [listTrimester, setListTrimester] = useState<string>(TRIMESTERS[0]);
+  const [listSubject, setListSubject] = useState(subjectNames[0] || 'Português');
+  const [listDescription, setListDescription] = useState('');
+  const [savingList, setSavingList] = useState(false);
+  const [selectedBookToAdd, setSelectedBookToAdd] = useState<Record<number, string>>({});
+
   // Teacher suggestion form
   const [sugTitle, setSugTitle] = useState('');
   const [sugAuthor, setSugAuthor] = useState('');
   const [sugGrade, setSugGrade] = useState('10.ª');
-  const [sugSubject, setSugSubject] = useState('Português');
+  const [sugSubject, setSugSubject] = useState(subjectNames[0] || 'Português');
   const [sugSource, setSugSource] = useState('');
   const [savingSug, setSavingSug] = useState(false);
 
@@ -68,10 +168,45 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
   const [newUserPassword, setNewUserPassword] = useState('');
   const [savingUser, setSavingUser] = useState(false);
 
+  // Quick password reset banner
+  const [resetResult, setResetResult] = useState<{
+    studentNumber: string;
+    fullName: string;
+    tempPassword: string;
+  } | null>(null);
+
+  // CSV bulk student import
+  const [csvText, setCsvText] = useState('');
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [csvResult, setCsvResult] = useState<CsvImportResult | null>(null);
+
+  // Library announcements (Admin)
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annPinned, setAnnPinned] = useState(false);
+  const [savingAnn, setSavingAnn] = useState(false);
+
+  // Editable catalog options (Admin)
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [savingOption, setSavingOption] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (coverPreview.startsWith('blob:')) {
+        URL.revokeObjectURL(coverPreview);
+      }
+    };
+  }, [coverPreview]);
+
   const loadData = async () => {
     try {
-      const sugRes = await apiFetch<{ suggestions: SuggestionItem[] }>('/api/suggestions');
+      const [sugRes, repRes] = await Promise.all([
+        apiFetch<{ suggestions: SuggestionItem[] }>('/api/suggestions'),
+        apiFetch<ReadingReportsResponse>('/api/admin/reports'),
+      ]);
       setSuggestions(sugRes.suggestions);
+      setReports(repRes);
 
       if (isAdmin) {
         const [statsRes, usersRes, msgRes] = await Promise.all([
@@ -92,16 +227,24 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
     loadData();
   }, [isAdmin]);
 
+  const refreshAllMeta = async () => {
+    if (onRefreshMeta) await onRefreshMeta();
+    await loadData();
+  };
+
   const resetBookForm = () => {
     setEditingBookId(null);
     setBookTitle('');
     setBookAuthor('');
     setBookDescription('');
     setBookGrade('10.ª');
-    setBookSubject('Português');
-    setBookCategory('Manuais');
+    setBookSubject(subjectNames[0] || 'Português');
+    setBookCategory(categoryNames[0] || 'Manuais');
     setBookKeywords('');
     setBookCoverUrl('');
+    setCoverFile(null);
+    if (coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
+    setCoverPreview('');
     setBookLicense(LICENSE_TYPES[1]);
     setBookSource('');
     setBookAllowDownload(false);
@@ -119,6 +262,9 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
     setBookCategory(b.category);
     setBookKeywords(b.keywords);
     setBookCoverUrl(b.coverUrl);
+    setCoverFile(null);
+    if (coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
+    setCoverPreview(b.coverUrl);
     setBookLicense(b.licenseType);
     setBookSource(b.sourceInfo);
     setBookAllowDownload(b.allowDownload);
@@ -126,6 +272,16 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
     setPdfFile(null);
     setTab('livros');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCoverFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    const resized = await resizeCoverImage(file);
+    if (coverPreview.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
+    setCoverFile(resized);
+    setCoverPreview(URL.createObjectURL(resized));
   };
 
   const handleSaveBook = async (e: FormEvent) => {
@@ -156,13 +312,30 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
       if (pdfFile) {
         formData.append('pdf', pdfFile);
       }
+      if (coverFile) {
+        formData.append('cover', coverFile);
+      }
 
       if (editingBookId) {
-        await apiFetch(`/api/admin/books/${editingBookId}`, { method: 'PUT', body: formData });
-        setFeedback('Livro actualizado com sucesso.');
+        const res = await apiFetch<{ savedBytes?: number }>(`/api/admin/books/${editingBookId}`, {
+          method: 'PUT',
+          body: formData,
+        });
+        const savedNote =
+          res.savedBytes && res.savedBytes > 0
+            ? ` PDF optimizado (${formatBytes(res.savedBytes)} poupados).`
+            : '';
+        setFeedback(`Livro actualizado com sucesso.${savedNote}`);
       } else {
-        await apiFetch('/api/admin/books', { method: 'POST', body: formData });
-        setFeedback('Novo livro publicado no catálogo.');
+        const res = await apiFetch<{ savedBytes?: number }>('/api/admin/books', {
+          method: 'POST',
+          body: formData,
+        });
+        const savedNote =
+          res.savedBytes && res.savedBytes > 0
+            ? ` PDF optimizado automaticamente (${formatBytes(res.savedBytes)} poupados).`
+            : '';
+        setFeedback(`Novo livro publicado no catálogo.${savedNote}`);
       }
 
       resetBookForm();
@@ -182,9 +355,77 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
       await apiFetch(`/api/admin/books/${id}`, { method: 'DELETE' });
       setFeedback(`Livro "${title}" removido do catálogo.`);
       await onRefreshBooks();
-      await loadData();
+      await refreshAllMeta();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao remover o livro.');
+    }
+  };
+
+  // Reading lists handlers
+  const handleCreateReadingList = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setFeedback('');
+    setSavingList(true);
+    try {
+      await apiFetch('/api/reading-lists', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: listTitle,
+          grade: listGrade,
+          classGroup: listClassGroup,
+          trimester: listTrimester,
+          subject: listSubject,
+          description: listDescription,
+        }),
+      });
+      setListTitle('');
+      setListClassGroup('');
+      setListDescription('');
+      setFeedback('Lista de leitura criada com sucesso.');
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao criar lista de leitura.');
+    } finally {
+      setSavingList(false);
+    }
+  };
+
+  const handleDeleteReadingList = async (id: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/reading-lists/${id}`, { method: 'DELETE' });
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao remover lista.');
+    }
+  };
+
+  const handleAddBookToList = async (listId: number) => {
+    const bookId = Number(selectedBookToAdd[listId] || 0);
+    if (!bookId) return;
+    setError('');
+    try {
+      await apiFetch(`/api/reading-lists/${listId}/items`, {
+        method: 'POST',
+        body: JSON.stringify({ bookId }),
+      });
+      setSelectedBookToAdd((prev) => ({ ...prev, [listId]: '' }));
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao adicionar livro à lista.');
+    }
+  };
+
+  const handleRemoveBookFromList = async (listId: number, bookId: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/reading-lists/${listId}/items/${bookId}`, {
+        method: 'DELETE',
+      });
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao remover livro da lista.');
     }
   };
 
@@ -257,6 +498,78 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
     }
   };
 
+  const handleResetPassword = async (target: User) => {
+    setError('');
+    setFeedback('');
+    try {
+      const res = await apiFetch<{
+        studentNumber: string;
+        fullName: string;
+        tempPassword: string;
+      }>(`/api/admin/users/${target.id}/reset-password`, { method: 'POST' });
+      setResetResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao redefinir palavra-passe.');
+    }
+  };
+
+  const handleCopyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback('Palavra-passe temporária copiada.');
+    } catch {
+      // ignore if clipboard blocked
+    }
+  };
+
+  const handleCsvFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCsvText(text);
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const sample =
+      'numero_estudante;nome_completo;classe;palavra_passe_opcional\n2026001;Amélia Mucavele;10.ª;\n2026002;Carlos Matsinhe;12.ª;Escola2026\n';
+    const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'modelo_alunos_echpro.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportCsv = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!csvText.trim()) return;
+    setError('');
+    setFeedback('');
+    setCsvResult(null);
+    setImportingCsv(true);
+    try {
+      const res = await apiFetch<CsvImportResult>('/api/admin/users/import-csv', {
+        method: 'POST',
+        body: JSON.stringify({ csv: csvText }),
+      });
+      setCsvResult(res);
+      setFeedback(
+        `${res.created.length} conta(s) importada(s), ${res.skipped.length} linha(s) ignorada(s).`,
+      );
+      if (res.created.length > 0) {
+        setCsvText('');
+        await loadData();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao importar CSV.');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
   const handleToggleUserActive = async (target: User) => {
     setError('');
     try {
@@ -293,6 +606,82 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
     }
   };
 
+  // Announcements handlers
+  const handleCreateAnnouncement = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setFeedback('');
+    setSavingAnn(true);
+    try {
+      await apiFetch('/api/admin/announcements', {
+        method: 'POST',
+        body: JSON.stringify({ title: annTitle, body: annBody, pinned: annPinned }),
+      });
+      setAnnTitle('');
+      setAnnBody('');
+      setAnnPinned(false);
+      setFeedback('Aviso publicado na página inicial.');
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao publicar aviso.');
+    } finally {
+      setSavingAnn(false);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (id: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/admin/announcements/${id}`, { method: 'DELETE' });
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao remover aviso.');
+    }
+  };
+
+  // Catalog options handlers
+  const handleAddOption = async (kind: 'subject' | 'category', rawName: string) => {
+    const name = rawName.trim();
+    if (name.length < 2) return;
+    setError('');
+    setFeedback('');
+    setSavingOption(true);
+    try {
+      await apiFetch('/api/admin/catalog-options', {
+        method: 'POST',
+        body: JSON.stringify({ kind, name }),
+      });
+      if (kind === 'subject') setNewSubjectName('');
+      else setNewCategoryName('');
+      setFeedback(
+        kind === 'subject' ? `Disciplina "${name}" adicionada.` : `Categoria "${name}" adicionada.`,
+      );
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao adicionar opção.');
+    } finally {
+      setSavingOption(false);
+    }
+  };
+
+  const handleDeleteOption = async (id: number) => {
+    setError('');
+    try {
+      await apiFetch(`/api/admin/catalog-options/${id}`, { method: 'DELETE' });
+      await refreshAllMeta();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao remover opção.');
+    }
+  };
+
+  const maxSubjectReads = Math.max(1, ...(reports?.bySubject.map((s) => s.reads) ?? [1]));
+  const maxGradeReads = Math.max(1, ...(reports?.byGrade.map((g) => g.reads) ?? [1]));
+
+  const tabButtonClass = (active: boolean) =>
+    `min-h-[40px] rounded-lg px-3.5 text-sm font-medium whitespace-nowrap cursor-pointer ${
+      active ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+    }`;
+
   return (
     <div className="space-y-6">
       <div>
@@ -301,8 +690,8 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
         </h1>
         <p className="mt-1 text-base text-slate-600">
           {isAdmin
-            ? 'Gira o catálogo de livros em PDF, direitos de autor, sugestões e contas da escola.'
-            : 'Sugira novos títulos para a biblioteca e recomende livros nas fichas do catálogo.'}
+            ? 'Gira livros, listas de leitura, relatórios, contas, avisos e disciplinas da escola.'
+            : 'Organize listas de leitura por turma e trimestre, consulte relatórios e sugira novos títulos.'}
         </p>
       </div>
 
@@ -355,19 +744,29 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
           <button
             type="button"
             onClick={() => setTab('livros')}
-            className={`min-h-[40px] rounded-lg px-4 text-sm font-medium whitespace-nowrap cursor-pointer ${
-              tab === 'livros' ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600'
-            }`}
+            className={tabButtonClass(tab === 'livros')}
           >
             Livros ({books.length})
           </button>
         )}
         <button
           type="button"
+          onClick={() => setTab('listas')}
+          className={tabButtonClass(tab === 'listas')}
+        >
+          Listas ({readingLists.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('relatorios')}
+          className={tabButtonClass(tab === 'relatorios')}
+        >
+          Relatórios
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('sugestoes')}
-          className={`min-h-[40px] rounded-lg px-4 text-sm font-medium whitespace-nowrap cursor-pointer ${
-            tab === 'sugestoes' ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600'
-          }`}
+          className={tabButtonClass(tab === 'sugestoes')}
         >
           Sugestões ({suggestions.length})
         </button>
@@ -376,18 +775,28 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
             <button
               type="button"
               onClick={() => setTab('utilizadores')}
-              className={`min-h-[40px] rounded-lg px-4 text-sm font-medium whitespace-nowrap cursor-pointer ${
-                tab === 'utilizadores' ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600'
-              }`}
+              className={tabButtonClass(tab === 'utilizadores')}
             >
               Contas ({usersList.length})
             </button>
             <button
               type="button"
+              onClick={() => setTab('avisos')}
+              className={tabButtonClass(tab === 'avisos')}
+            >
+              Avisos ({announcements.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('disciplinas')}
+              className={tabButtonClass(tab === 'disciplinas')}
+            >
+              Disciplinas
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('mensagens')}
-              className={`min-h-[40px] rounded-lg px-4 text-sm font-medium whitespace-nowrap cursor-pointer ${
-                tab === 'mensagens' ? 'bg-white text-blue-800 shadow-sm' : 'text-slate-600'
-              }`}
+              className={tabButtonClass(tab === 'mensagens')}
             >
               Mensagens ({messages.length})
             </button>
@@ -474,7 +883,7 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                   onChange={(e) => setBookSubject(e.target.value)}
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 >
-                  {SUBJECTS.map((s) => (
+                  {subjectNames.map((s) => (
                     <option key={s} value={s}>
                       {s}
                     </option>
@@ -488,7 +897,7 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                   onChange={(e) => setBookCategory(e.target.value)}
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 >
-                  {CATEGORIES.map((c) => (
+                  {categoryNames.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -543,8 +952,8 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
             </div>
 
             <div className="grid sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
+              <div className="space-y-2">
+                <label className="block text-sm font-medium text-slate-700">
                   Ficheiro PDF {editingBookId ? '(opcional ao editar)' : '(obrigatório, máx. 15 MB)'}
                 </label>
                 <input
@@ -553,18 +962,63 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                   onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
                   className="w-full rounded-lg border border-slate-300 p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700"
                 />
+                {pdfFile && (
+                  <p className="text-xs text-slate-600 tabular-nums">
+                    Tamanho seleccionado: <strong>{formatBytes(pdfFile.size)}</strong>
+                  </p>
+                )}
+                {pdfFile && pdfFile.size > HEAVY_PDF_BYTES && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                    <p>
+                      Este PDF é pesado ({formatBytes(pdfFile.size)}). O servidor tentará optimizá-lo
+                      automaticamente ao guardar, mas recomendamos comprimir imagens antes do envio
+                      para poupar dados móveis aos alunos.
+                    </p>
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">
-                  URL da capa (opcional)
+
+              <div className="space-y-2">
+                <label className="block text-sm font-medium text-slate-700">
+                  Capa do livro (enviar ficheiro ou indicar URL)
                 </label>
-                <input
-                  type="text"
-                  value={bookCoverUrl}
-                  onChange={(e) => setBookCoverUrl(e.target.value)}
-                  placeholder="https://... (opcional)"
-                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
-                />
+                <div className="flex items-start gap-3">
+                  {coverPreview ? (
+                    <img
+                      src={coverPreview}
+                      alt="Pré-visualização da capa"
+                      className="h-20 w-15 shrink-0 rounded-md object-cover border border-slate-200 bg-blue-900"
+                    />
+                  ) : (
+                    <div className="h-20 w-15 shrink-0 rounded-md border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-slate-400">
+                      <ImageIcon className="h-5 w-5" />
+                    </div>
+                  )}
+                  <div className="flex-1 space-y-2 min-w-0">
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleCoverFileSelected}
+                      className="w-full rounded-lg border border-slate-300 p-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-blue-50 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-blue-700"
+                    />
+                    <input
+                      type="text"
+                      value={bookCoverUrl}
+                      onChange={(e) => {
+                        setBookCoverUrl(e.target.value);
+                        if (!coverFile) setCoverPreview(e.target.value);
+                      }}
+                      placeholder="Ou cole o URL da capa (https://...)"
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs"
+                    />
+                    {coverFile && (
+                      <p className="text-[11px] text-emerald-700 tabular-nums">
+                        Imagem redimensionada automaticamente ({formatBytes(coverFile.size)}).
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -621,7 +1075,9 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                   <tr key={b.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900">{b.title}</p>
-                      <p className="text-xs text-slate-500">{b.author} · {b.licenseType}</p>
+                      <p className="text-xs text-slate-500">
+                        {b.author} · {b.category} · {b.licenseType}
+                      </p>
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                       {b.grade} · {b.subject}
@@ -659,6 +1115,327 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Tab: Listas de leitura (Professor & Admin) */}
+      {tab === 'listas' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleCreateReadingList}
+            className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4"
+          >
+            <h2 className="text-lg font-bold text-slate-900">
+              Criar lista de leitura por trimestre e turma
+            </h2>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Título da lista
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={listTitle}
+                  onChange={(e) => setListTitle(e.target.value)}
+                  placeholder="Ex.: Leituras do 1.º Trimestre – 10.ª B"
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Turma (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={listClassGroup}
+                  onChange={(e) => setListClassGroup(e.target.value)}
+                  placeholder="Ex.: 10.ª B, Turma Única"
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
+                />
+              </div>
+            </div>
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Trimestre</label>
+                <select
+                  value={listTrimester}
+                  onChange={(e) => setListTrimester(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                >
+                  {TRIMESTERS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Classe</label>
+                <select
+                  value={listGrade}
+                  onChange={(e) => setListGrade(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                >
+                  {GRADES.map((g) => (
+                    <option key={g} value={g}>
+                      {g} Classe
+                    </option>
+                  ))}
+                  <option value="Todas">Todas</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Disciplina</label>
+                <select
+                  value={listSubject}
+                  onChange={(e) => setListSubject(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                >
+                  {subjectNames.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                Orientações para os alunos (opcional)
+              </label>
+              <textarea
+                rows={2}
+                value={listDescription}
+                onChange={(e) => setListDescription(e.target.value)}
+                placeholder="Ex.: Ler os capítulos 1 e 2 antes do primeiro teste."
+                className="w-full rounded-lg border border-slate-300 p-3 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingList}
+              className="inline-flex items-center gap-2 min-h-[44px] rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              {savingList ? 'A criar…' : 'Criar lista'}
+            </button>
+          </form>
+
+          {readingLists.length > 0 ? (
+            <div className="space-y-4">
+              {readingLists.map((list) => {
+                const canEdit = isAdmin || list.teacherId === user.id;
+                return (
+                  <div
+                    key={list.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">{list.title}</h3>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          {list.trimester} · {list.grade} Classe
+                          {list.classGroup ? ` (${list.classGroup})` : ''}
+                          {list.subject ? ` · ${list.subject}` : ''} · Prof. {list.teacherName}
+                        </p>
+                        {list.description && (
+                          <p className="mt-1 text-sm text-slate-700">{list.description}</p>
+                        )}
+                      </div>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteReadingList(list.id)}
+                          className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                          aria-label={`Remover lista ${list.title}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {list.items.length > 0 ? (
+                      <ul className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-slate-50/50">
+                        {list.items.map((item) => (
+                          <li
+                            key={item.itemId}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-medium text-slate-900 truncate">{item.title}</p>
+                              <p className="text-xs text-slate-500">
+                                {item.author} · {item.grade} · {item.subject}
+                              </p>
+                            </div>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBookFromList(list.id, item.bookId)}
+                                className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                                aria-label={`Remover ${item.title} da lista`}
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-slate-500">Nenhum livro adicionado ainda.</p>
+                    )}
+
+                    {canEdit && (
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <select
+                          value={selectedBookToAdd[list.id] ?? ''}
+                          onChange={(e) =>
+                            setSelectedBookToAdd((prev) => ({
+                              ...prev,
+                              [list.id]: e.target.value,
+                            }))
+                          }
+                          className="flex-1 min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                        >
+                          <option value="">Seleccionar livro do catálogo…</option>
+                          {books.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.title} ({b.grade} · {b.subject})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleAddBookToList(list.id)}
+                          disabled={!selectedBookToAdd[list.id]}
+                          className="min-h-[42px] rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          Adicionar livro
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              Ainda não foram criadas listas de leitura.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Relatórios simples de leitura (Professor & Admin) */}
+      {tab === 'relatorios' && (
+        <div className="space-y-6">
+          {!reports ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              A carregar relatório de leitura…
+            </div>
+          ) : (
+            <>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Total de leituras registadas</p>
+                  <p className="mt-1 font-display text-3xl font-bold text-slate-900 tabular-nums">
+                    {reports.totalReads}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Títulos no catálogo</p>
+                  <p className="mt-1 font-display text-3xl font-bold text-blue-700 tabular-nums">
+                    {reports.totalBooks}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid lg:grid-cols-2 gap-6">
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+                  <h2 className="text-base font-bold text-slate-900">Leituras por disciplina</h2>
+                  <div className="space-y-3">
+                    {reports.bySubject.map((row) => (
+                      <div key={row.subject} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-800">
+                            {row.subject}{' '}
+                            <span className="text-slate-400">({row.books} títulos)</span>
+                          </span>
+                          <span className="font-semibold text-slate-900 tabular-nums">
+                            {row.reads} leituras
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-blue-700"
+                            style={{ width: `${Math.max(4, Math.round((row.reads / maxSubjectReads) * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+                  <h2 className="text-base font-bold text-slate-900">Leituras por classe</h2>
+                  <div className="space-y-3">
+                    {reports.byGrade.map((row) => (
+                      <div key={row.grade} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-800">
+                            {row.grade === 'Todas' ? 'Todas as classes' : `${row.grade} Classe`}{' '}
+                            <span className="text-slate-400">({row.books} títulos)</span>
+                          </span>
+                          <span className="font-semibold text-slate-900 tabular-nums">
+                            {row.reads} leituras
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-sky-600"
+                            style={{ width: `${Math.max(4, Math.round((row.reads / maxGradeReads) * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto">
+                <div className="px-5 py-4 border-b border-slate-100">
+                  <h2 className="text-base font-bold text-slate-900">Livros mais procurados</h2>
+                </div>
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
+                    <tr>
+                      <th className="px-5 py-3 font-semibold">Título</th>
+                      <th className="px-4 py-3 font-semibold">Classe / Disciplina</th>
+                      <th className="px-4 py-3 font-semibold">Categoria</th>
+                      <th className="px-5 py-3 font-semibold text-right">Leituras</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {reports.topBooks.map((b) => (
+                      <tr key={b.id}>
+                        <td className="px-5 py-3">
+                          <p className="font-semibold text-slate-900">{b.title}</p>
+                          <p className="text-xs text-slate-500">{b.author}</p>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                          {b.grade} · {b.subject}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{b.category}</td>
+                        <td className="px-5 py-3 text-right font-bold text-blue-800 tabular-nums">
+                          {b.readCount}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -716,7 +1493,7 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                   onChange={(e) => setSugSubject(e.target.value)}
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 >
-                  {SUBJECTS.map((s) => (
+                  {subjectNames.map((s) => (
                     <option key={s} value={s}>
                       {s}
                     </option>
@@ -794,6 +1571,39 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
       {/* Tab: Utilizadores (Admin only) */}
       {isAdmin && tab === 'utilizadores' && (
         <div className="space-y-6">
+          {resetResult && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm text-amber-950">
+                <p className="font-semibold">
+                  Palavra-passe temporária gerada para {resetResult.fullName} (
+                  {resetResult.studentNumber}):
+                </p>
+                <p className="mt-1 font-mono text-base font-bold tracking-wider">
+                  {resetResult.tempPassword}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(resetResult.tempPassword)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-amber-900 px-3.5 text-xs font-semibold text-white hover:bg-amber-800 cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetResult(null)}
+                  className="p-2 text-amber-800 hover:text-amber-950 cursor-pointer"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Create single user */}
           <form
             onSubmit={handleCreateUser}
             className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4"
@@ -871,6 +1681,88 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
             </div>
           </form>
 
+          {/* Bulk CSV import */}
+          <form
+            onSubmit={handleImportCsv}
+            className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Importar alunos por ficheiro (CSV)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Colunas: <code>numero_estudante;nome_completo;classe;palavra_passe_opcional</code>.
+                  Se omitir a palavra-passe, será gerada uma automaticamente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadCsvTemplate}
+                className="inline-flex items-center gap-1.5 min-h-[38px] rounded-lg border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Descarregar modelo CSV
+              </button>
+            </div>
+
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvFileChange}
+              className="w-full rounded-lg border border-slate-300 p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700"
+            />
+            <textarea
+              rows={4}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              placeholder={'2026001;Amélia Mucavele;10.ª;\n2026002;Carlos Matsinhe;12.ª;Escola2026'}
+              className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
+            />
+            <button
+              type="submit"
+              disabled={importingCsv || !csvText.trim()}
+              className="inline-flex items-center gap-2 min-h-[44px] rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+            >
+              <Upload className="h-4 w-4" />
+              {importingCsv ? 'A importar…' : 'Importar alunos'}
+            </button>
+
+            {csvResult && (
+              <div className="space-y-3 pt-2">
+                {csvResult.created.length > 0 && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+                    <p className="text-xs font-bold text-emerald-900">
+                      Contas criadas ({csvResult.created.length}) — guarde as palavras-passe temporárias:
+                    </p>
+                    <ul className="space-y-1 text-xs font-mono text-emerald-950 max-h-48 overflow-y-auto">
+                      {csvResult.created.map((c) => (
+                        <li key={c.studentNumber}>
+                          {c.studentNumber} · {c.fullName} ({c.grade})
+                          {c.tempPassword ? ` · Senha: ${c.tempPassword}` : ' · Senha definida no CSV'}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {csvResult.skipped.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-1">
+                    <p className="text-xs font-bold text-amber-900">
+                      Linhas ignoradas ({csvResult.skipped.length}):
+                    </p>
+                    <ul className="space-y-0.5 text-xs text-amber-900 max-h-36 overflow-y-auto">
+                      {csvResult.skipped.map((s) => (
+                        <li key={`${s.line}-${s.studentNumber}`}>
+                          Linha {s.line} ({s.studentNumber || 'sem nº'}): {s.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </form>
+
           <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
@@ -913,6 +1805,15 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                       )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => handleResetPassword(u)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-blue-700 cursor-pointer"
+                        title="Gerar palavra-passe temporária"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>Redefinir senha</span>
+                      </button>
                       {u.id !== user.id && (
                         <>
                           <button
@@ -937,6 +1838,166 @@ export function AdminPanelPage({ user, books, onRefreshBooks }: AdminPanelPagePr
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Avisos da biblioteca (Admin only) */}
+      {isAdmin && tab === 'avisos' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleCreateAnnouncement}
+            className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4"
+          >
+            <h2 className="text-lg font-bold text-slate-900">Publicar aviso na página inicial</h2>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Título</label>
+              <input
+                type="text"
+                required
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Ex.: Chegaram novos manuais de Física da 12.ª classe"
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Mensagem</label>
+              <textarea
+                rows={3}
+                required
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="Escreva um comunicado curto para alunos e professores..."
+                className="w-full rounded-lg border border-slate-300 p-3 text-sm"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={annPinned}
+                onChange={(e) => setAnnPinned(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-700"
+              />
+              <span>Fixar no topo dos avisos</span>
+            </label>
+            <div>
+              <button
+                type="submit"
+                disabled={savingAnn}
+                className="inline-flex items-center gap-2 min-h-[44px] rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer"
+              >
+                <Megaphone className="h-4 w-4" />
+                {savingAnn ? 'A publicar…' : 'Publicar aviso'}
+              </button>
+            </div>
+          </form>
+
+          <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {announcements.length > 0 ? (
+              announcements.map((a) => (
+                <div key={a.id} className="p-5 flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {a.title}
+                      {a.pinned && (
+                        <span className="ml-2 text-xs font-medium text-blue-700">· Destaque</span>
+                      )}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-700 leading-relaxed">{a.body}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAnnouncement(a.id)}
+                    className="p-2 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                    aria-label={`Remover aviso ${a.title}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <p className="p-8 text-sm text-slate-500 text-center">
+                Ainda não existem avisos publicados.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Disciplinas e categorias editáveis (Admin only) */}
+      {isAdmin && tab === 'disciplinas' && (
+        <div className="grid md:grid-cols-2 gap-6">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Disciplinas</h2>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                placeholder="Ex.: Filosofia, Agro-Pecuária"
+                className="flex-1 min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
+              />
+              <button
+                type="button"
+                disabled={savingOption || newSubjectName.trim().length < 2}
+                onClick={() => handleAddOption('subject', newSubjectName)}
+                className="min-h-[42px] rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+              >
+                Adicionar
+              </button>
+            </div>
+            <ul className="divide-y divide-slate-100">
+              {subjectOptions.map((opt) => (
+                <li key={opt.id} className="py-2.5 flex items-center justify-between text-sm">
+                  <span className="text-slate-800">{opt.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteOption(opt.id)}
+                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                    aria-label={`Remover disciplina ${opt.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+            <h2 className="text-base font-bold text-slate-900">Categorias</h2>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="Ex.: Atlas, Guias de Estudo"
+                className="flex-1 min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
+              />
+              <button
+                type="button"
+                disabled={savingOption || newCategoryName.trim().length < 2}
+                onClick={() => handleAddOption('category', newCategoryName)}
+                className="min-h-[42px] rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40 cursor-pointer"
+              >
+                Adicionar
+              </button>
+            </div>
+            <ul className="divide-y divide-slate-100">
+              {categoryOptions.map((opt) => (
+                <li key={opt.id} className="py-2.5 flex items-center justify-between text-sm">
+                  <span className="text-slate-800">{opt.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteOption(opt.id)}
+                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                    aria-label={`Remover categoria ${opt.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}

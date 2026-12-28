@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, BookOpen, HardDriveDownload, Trash2 } from 'lucide-react';
+import { Bookmark, BookOpen, HardDriveDownload, StickyNote, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import {
+  clearAllOfflineBooks,
   listOfflineBooks,
   removeOfflineBook,
   type OfflineBookRecord,
@@ -14,7 +15,7 @@ interface MyBooksPageProps {
   onOfflineChange: () => Promise<void>;
 }
 
-type TabKey = 'guardados' | 'historico' | 'offline' | 'marcadores';
+type TabKey = 'guardados' | 'historico' | 'offline' | 'marcadores' | 'notas';
 
 export function MyBooksPage({
   onOpenBook,
@@ -24,6 +25,8 @@ export function MyBooksPage({
   const [tab, setTab] = useState<TabKey>('guardados');
   const [library, setLibrary] = useState<MyLibraryResponse | null>(null);
   const [offlineBooks, setOfflineBooks] = useState<Array<Omit<OfflineBookRecord, 'pdfData'>>>([]);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadAll = async () => {
@@ -50,9 +53,30 @@ export function MyBooksPage({
     await loadAll();
   };
 
+  const handleClearOfflineCache = async () => {
+    setClearingCache(true);
+    try {
+      await clearAllOfflineBooks();
+      setConfirmClearCache(false);
+      await onOfflineChange();
+      await loadAll();
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   const handleDeleteBookmark = async (id: number) => {
     try {
       await apiFetch(`/api/bookmarks/${id}`, { method: 'DELETE' });
+      await loadAll();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteNote = async (id: number) => {
+    try {
+      await apiFetch(`/api/notes/${id}`, { method: 'DELETE' });
       await loadAll();
     } catch {
       // ignore
@@ -80,6 +104,7 @@ export function MyBooksPage({
             { key: 'historico', label: 'Histórico' },
             { key: 'offline', label: `Sem internet (${offlineBooks.length})` },
             { key: 'marcadores', label: 'Marcadores' },
+            { key: 'notas', label: `Notas (${library?.notes?.length ?? 0})` },
           ] as Array<{ key: TabKey; label: string }>
         ).map((item) => (
           <button
@@ -193,14 +218,43 @@ export function MyBooksPage({
         )
       ) : tab === 'offline' ? (
         <div className="space-y-4">
-          <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex items-center justify-between gap-3 text-sm text-slate-800">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-800">
             <span className="inline-flex items-center gap-2 font-medium">
               <HardDriveDownload className="h-4 w-4 text-blue-700" />
-              Espaço ocupado neste dispositivo
+              Espaço ocupado neste dispositivo:{' '}
+              <span className="font-mono font-semibold tabular-nums">
+                {formatBytes(totalOfflineBytes)}
+              </span>
             </span>
-            <span className="font-mono font-semibold tabular-nums">
-              {formatBytes(totalOfflineBytes)}
-            </span>
+            {offlineBooks.length > 0 && !confirmClearCache && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearCache(true)}
+                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-red-300 hover:text-red-700 cursor-pointer whitespace-nowrap"
+              >
+                Limpar cache offline
+              </button>
+            )}
+            {confirmClearCache && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-700">Remover todas as cópias offline?</span>
+                <button
+                  type="button"
+                  disabled={clearingCache}
+                  onClick={handleClearOfflineCache}
+                  className="min-h-[36px] rounded-lg bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer whitespace-nowrap"
+                >
+                  {clearingCache ? 'A limpar…' : 'Confirmar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearCache(false)}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
           </div>
 
           {offlineBooks.length > 0 ? (
@@ -243,31 +297,70 @@ export function MyBooksPage({
             </div>
           )}
         </div>
-      ) : library && library.bookmarks.length > 0 ? (
+      ) : tab === 'marcadores' ? (
+        library && library.bookmarks.length > 0 ? (
+          <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {library.bookmarks.map((bm) => (
+              <div
+                key={bm.id}
+                className="flex items-center justify-between gap-4 p-4 sm:p-5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onReadBook(bm.bookId)}
+                  className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer group"
+                >
+                  <Bookmark className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" fill="currentColor" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 group-hover:text-blue-700 truncate">
+                      {bm.bookTitle || 'Livro'} · Página {bm.page}
+                    </p>
+                    <p className="text-xs text-slate-600 truncate">{bm.label}</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBookmark(bm.id)}
+                  className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                  aria-label="Apagar marcador"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+            Os marcadores que criar dentro do leitor de PDF ficarão guardados aqui.
+          </div>
+        )
+      ) : library?.notes && library.notes.length > 0 ? (
         <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
-          {library.bookmarks.map((bm) => (
+          {library.notes.map((note) => (
             <div
-              key={bm.id}
-              className="flex items-center justify-between gap-4 p-4 sm:p-5"
+              key={note.id}
+              className="flex items-start justify-between gap-4 p-4 sm:p-5"
             >
               <button
                 type="button"
-                onClick={() => onReadBook(bm.bookId)}
+                onClick={() => onReadBook(note.bookId)}
                 className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer group"
               >
-                <Bookmark className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" fill="currentColor" />
+                <StickyNote className="h-4 w-4 text-blue-700 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-slate-900 group-hover:text-blue-700 truncate">
-                    {bm.bookTitle || 'Livro'} · Página {bm.page}
+                    {note.bookTitle || 'Livro'} · Página {note.page}
                   </p>
-                  <p className="text-xs text-slate-600 truncate">{bm.label}</p>
+                  <p className="mt-1 text-sm text-slate-700 whitespace-pre-wrap break-words">
+                    {note.content}
+                  </p>
                 </div>
               </button>
               <button
                 type="button"
-                onClick={() => handleDeleteBookmark(bm.id)}
-                className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
-                aria-label="Apagar marcador"
+                onClick={() => handleDeleteNote(note.id)}
+                className="p-2 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                aria-label="Apagar nota"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -276,7 +369,7 @@ export function MyBooksPage({
         </div>
       ) : (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-          Os marcadores que criar dentro do leitor de PDF ficarão guardados aqui.
+          As notas pessoais que escrever dentro do leitor de PDF ficarão reunidas aqui para revisão antes dos testes.
         </div>
       )}
     </div>

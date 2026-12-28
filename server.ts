@@ -9,10 +9,15 @@ import { and, count, desc, eq, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
+  announcements,
   bookSuggestions,
   bookmarks,
   books,
+  catalogOptions,
   contactMessages,
+  readingListItems,
+  readingLists,
+  readingNotes,
   readingProgress,
   recommendations,
   users,
@@ -73,19 +78,127 @@ function isPdfMagicBytes(buffer: Buffer): boolean {
   return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
 }
 
+const COVER_STORAGE_DIR = path.resolve(process.cwd(), 'data', 'covers');
+const SAFE_COVER_REGEX = /^[a-zA-Z0-9_-]+\.(jpg|png|webp)$/;
+
+function resolveSafeCoverPath(filename: string): string | null {
+  if (!SAFE_COVER_REGEX.test(filename)) return null;
+  const resolved = path.resolve(COVER_STORAGE_DIR, filename);
+  if (!resolved.startsWith(COVER_STORAGE_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function detectImageExtension(buffer: Buffer): 'jpg' | 'png' | 'webp' | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+async function optimizePdfBuffer(rawBuffer: Buffer): Promise<{
+  buffer: Buffer;
+  pageCount: number;
+  savedBytes: number;
+}> {
+  const parsed = await PDFDocument.load(rawBuffer, { ignoreEncryption: true });
+  const pageCount = Math.max(1, parsed.getPageCount());
+  let finalBuffer = rawBuffer;
+  let savedBytes = 0;
+  try {
+    const resaved = Buffer.from(await parsed.save({ useObjectStreams: true }));
+    if (resaved.byteLength > 0 && resaved.byteLength < rawBuffer.byteLength) {
+      savedBytes = rawBuffer.byteLength - resaved.byteLength;
+      finalBuffer = resaved;
+    }
+  } catch {
+    // Keep original if optimization fails on unusual PDFs
+  }
+  return { buffer: finalBuffer, pageCount, savedBytes };
+}
+
+function generateReadableTempPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(10);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += chars[(bytes[i] ?? 0) % chars.length];
+  }
+  return out;
+}
+
+function parseCsvLine(line: string, delimiter: string): string[] {
+  const cols: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cols.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB máx.
   fileFilter: (_req, file, cb) => {
-    const isPdf =
-      file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
-      cb(new Error('Apenas ficheiros PDF são permitidos.'));
+    if (file.fieldname === 'pdf') {
+      const isPdf =
+        file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        cb(new Error('Apenas ficheiros PDF são permitidos.'));
+        return;
+      }
+      cb(null, true);
       return;
     }
-    cb(null, true);
+    if (file.fieldname === 'cover') {
+      const isImg =
+        file.mimetype.startsWith('image/') ||
+        /\.(jpg|jpeg|png|webp)$/i.test(file.originalname);
+      if (!isImg) {
+        cb(new Error('A capa deve ser uma imagem JPG, PNG ou WebP.'));
+        return;
+      }
+      cb(null, true);
+      return;
+    }
+    cb(new Error('Campo de ficheiro não permitido.'));
   },
 });
+
+const uploadBookFiles = upload.fields([
+  { name: 'pdf', maxCount: 1 },
+  { name: 'cover', maxCount: 1 },
+]);
 
 function streamPdfWithRanges(
   req: Request,
@@ -160,6 +273,18 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
+  });
+
+  // Safely serve uploaded book cover images
+  app.get('/api/covers/:filename', (req, res) => {
+    const filename = String(req.params['filename'] ?? '');
+    const filePath = resolveSafeCoverPath(filename);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(filePath);
   });
 
   // ---------------------------------------------------------------------------
@@ -581,6 +706,12 @@ async function startServer() {
         .where(and(eq(bookmarks.userId, userId), eq(bookmarks.bookId, bookId)))
         .orderBy(bookmarks.page);
 
+      const userNotes = await db
+        .select()
+        .from(readingNotes)
+        .where(and(eq(readingNotes.userId, userId), eq(readingNotes.bookId, bookId)))
+        .orderBy(readingNotes.page, desc(readingNotes.createdAt));
+
       const bookRecs = await db
         .select({
           id: recommendations.id,
@@ -619,6 +750,7 @@ async function startServer() {
           lastPage: prog?.lastPage ?? 0,
           saved: prog?.saved ?? false,
           bookmarks: userBookmarks,
+          notes: userNotes,
           recommendations: bookRecs,
         },
       });
@@ -806,10 +938,25 @@ async function startServer() {
         .where(eq(bookmarks.userId, userId))
         .orderBy(desc(bookmarks.createdAt));
 
+      const myNotes = await db
+        .select({
+          id: readingNotes.id,
+          bookId: readingNotes.bookId,
+          bookTitle: books.title,
+          page: readingNotes.page,
+          content: readingNotes.content,
+          createdAt: readingNotes.createdAt,
+        })
+        .from(readingNotes)
+        .innerJoin(books, eq(readingNotes.bookId, books.id))
+        .where(eq(readingNotes.userId, userId))
+        .orderBy(desc(readingNotes.createdAt));
+
       res.json({
         savedBooks: progRows.filter((r) => r.saved),
         history: progRows.filter((r) => r.lastPage > 0),
         bookmarks: myBookmarks,
+        notes: myNotes,
       });
     } catch (error) {
       console.error('My library error:', error);
@@ -873,6 +1020,372 @@ async function startServer() {
       res.status(500).json({ error: 'Não foi possível remover o marcador.' });
     }
   });
+
+  // Personal study notes inside the PDF reader
+  app.post('/api/books/:id/notes', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const bookId = parsePositiveInt(req.params['id']);
+      const page = parsePositiveInt(req.body?.page);
+      const content = String(req.body?.content ?? '').trim().slice(0, 600);
+
+      if (!bookId || !page || content.length < 2) {
+        res.status(400).json({ error: 'Escreva um apontamento válido (mín. 2 caracteres).' });
+        return;
+      }
+
+      const [book] = await db
+        .select({ id: books.id, pageCount: books.pageCount })
+        .from(books)
+        .where(eq(books.id, bookId))
+        .limit(1);
+      if (!book) {
+        res.status(404).json({ error: 'Livro não encontrado.' });
+        return;
+      }
+
+      const safePage = Math.min(page, Math.max(1, book.pageCount));
+      const [created] = await db
+        .insert(readingNotes)
+        .values({
+          userId: req.user!.id,
+          bookId,
+          page: safePage,
+          content,
+        })
+        .returning();
+
+      res.status(201).json({ note: created });
+    } catch (error) {
+      console.error('Add note error:', error);
+      res.status(500).json({ error: 'Não foi possível guardar a nota.' });
+    }
+  });
+
+  app.delete('/api/notes/:noteId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const noteId = parsePositiveInt(req.params['noteId']);
+      if (!noteId) {
+        res.status(400).json({ error: 'Identificador de nota inválido.' });
+        return;
+      }
+      await db
+        .delete(readingNotes)
+        .where(and(eq(readingNotes.id, noteId), eq(readingNotes.userId, req.user!.id)));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete note error:', error);
+      res.status(500).json({ error: 'Não foi possível remover a nota.' });
+    }
+  });
+
+  // Editable catalog options (subjects & categories)
+  app.get('/api/catalog-options', requireAuth, async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: catalogOptions.id,
+          kind: catalogOptions.kind,
+          name: catalogOptions.name,
+        })
+        .from(catalogOptions)
+        .orderBy(catalogOptions.id);
+      res.json({
+        subjects: rows.filter((r) => r.kind === 'subject'),
+        categories: rows.filter((r) => r.kind === 'category'),
+      });
+    } catch (error) {
+      console.error('Catalog options error:', error);
+      res.status(500).json({ error: 'Não foi possível carregar disciplinas e categorias.' });
+    }
+  });
+
+  // Library announcements (visible to all signed-in users)
+  app.get('/api/announcements', requireAuth, async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: announcements.id,
+          title: announcements.title,
+          body: announcements.body,
+          pinned: announcements.pinned,
+          createdAt: announcements.createdAt,
+        })
+        .from(announcements)
+        .orderBy(desc(announcements.pinned), desc(announcements.createdAt))
+        .limit(10);
+      res.json({ announcements: rows });
+    } catch (error) {
+      console.error('Announcements error:', error);
+      res.status(500).json({ error: 'Não foi possível carregar os avisos.' });
+    }
+  });
+
+  // Teacher reading lists (visible to all signed-in users, student's grade first)
+  app.get('/api/reading-lists', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const lists = await db
+        .select({
+          id: readingLists.id,
+          teacherId: readingLists.teacherId,
+          teacherName: users.fullName,
+          title: readingLists.title,
+          grade: readingLists.grade,
+          classGroup: readingLists.classGroup,
+          trimester: readingLists.trimester,
+          subject: readingLists.subject,
+          description: readingLists.description,
+          createdAt: readingLists.createdAt,
+        })
+        .from(readingLists)
+        .innerJoin(users, eq(readingLists.teacherId, users.id))
+        .orderBy(desc(readingLists.createdAt));
+
+      const items = await db
+        .select({
+          itemId: readingListItems.id,
+          listId: readingListItems.listId,
+          bookId: books.id,
+          title: books.title,
+          author: books.author,
+          grade: books.grade,
+          subject: books.subject,
+          coverUrl: books.coverUrl,
+          note: readingListItems.note,
+        })
+        .from(readingListItems)
+        .innerJoin(books, eq(readingListItems.bookId, books.id));
+
+      const itemsByList = new Map<number, typeof items>();
+      for (const item of items) {
+        const arr = itemsByList.get(item.listId) ?? [];
+        arr.push(item);
+        itemsByList.set(item.listId, arr);
+      }
+
+      let enriched = lists.map((l) => ({
+        ...l,
+        items: (itemsByList.get(l.id) ?? []).map(({ listId: _ignored, ...rest }) => rest),
+      }));
+
+      if (req.user?.grade) {
+        const g = req.user.grade;
+        enriched = [...enriched].sort(
+          (a, b) => (a.grade === g ? 0 : 1) - (b.grade === g ? 0 : 1),
+        );
+      }
+
+      res.json({ lists: enriched });
+    } catch (error) {
+      console.error('Reading lists error:', error);
+      res.status(500).json({ error: 'Não foi possível carregar as listas de leitura.' });
+    }
+  });
+
+  app.post(
+    '/api/reading-lists',
+    requireAuth,
+    requireRole('professor', 'admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const title = String(req.body?.title ?? '').trim().slice(0, 140);
+        const grade = String(req.body?.grade ?? '').trim();
+        const classGroup = String(req.body?.classGroup ?? '').trim().slice(0, 40);
+        const trimester = String(req.body?.trimester ?? '1.º Trimestre').trim().slice(0, 40);
+        const subject = String(req.body?.subject ?? '').trim().slice(0, 60);
+        const description = String(req.body?.description ?? '').trim().slice(0, 400);
+
+        if (title.length < 3 || !VALID_GRADES.has(grade)) {
+          res.status(400).json({ error: 'Indique um título válido e a classe da lista.' });
+          return;
+        }
+
+        const [created] = await db
+          .insert(readingLists)
+          .values({
+            teacherId: req.user!.id,
+            title,
+            grade,
+            classGroup,
+            trimester,
+            subject,
+            description,
+          })
+          .returning();
+
+        res.status(201).json({ list: created });
+      } catch (error) {
+        console.error('Create reading list error:', error);
+        res.status(500).json({ error: 'Não foi possível criar a lista de leitura.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/reading-lists/:id',
+    requireAuth,
+    requireRole('professor', 'admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = parsePositiveInt(req.params['id']);
+        if (!id) {
+          res.status(400).json({ error: 'Identificador inválido.' });
+          return;
+        }
+        if (req.user!.role === 'admin') {
+          await db.delete(readingLists).where(eq(readingLists.id, id));
+        } else {
+          await db
+            .delete(readingLists)
+            .where(and(eq(readingLists.id, id), eq(readingLists.teacherId, req.user!.id)));
+        }
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('Delete reading list error:', error);
+        res.status(500).json({ error: 'Não foi possível remover a lista.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/reading-lists/:id/items',
+    requireAuth,
+    requireRole('professor', 'admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const listId = parsePositiveInt(req.params['id']);
+        const bookId = parsePositiveInt(req.body?.bookId);
+        const note = String(req.body?.note ?? '').trim().slice(0, 200);
+        if (!listId || !bookId) {
+          res.status(400).json({ error: 'Seleccione uma lista e um livro válidos.' });
+          return;
+        }
+
+        const [list] = await db
+          .select()
+          .from(readingLists)
+          .where(eq(readingLists.id, listId))
+          .limit(1);
+        if (!list) {
+          res.status(404).json({ error: 'Lista não encontrada.' });
+          return;
+        }
+        if (req.user!.role !== 'admin' && list.teacherId !== req.user!.id) {
+          res.status(403).json({ error: 'Não tem permissão para editar esta lista.' });
+          return;
+        }
+
+        const [item] = await db
+          .insert(readingListItems)
+          .values({ listId, bookId, note })
+          .onConflictDoUpdate({
+            target: [readingListItems.listId, readingListItems.bookId],
+            set: { note },
+          })
+          .returning();
+
+        res.status(201).json({ item });
+      } catch (error) {
+        console.error('Add reading list item error:', error);
+        res.status(500).json({ error: 'Não foi possível adicionar o livro à lista.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/reading-lists/:listId/items/:bookId',
+    requireAuth,
+    requireRole('professor', 'admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const listId = parsePositiveInt(req.params['listId']);
+        const bookId = parsePositiveInt(req.params['bookId']);
+        if (!listId || !bookId) {
+          res.status(400).json({ error: 'Identificadores inválidos.' });
+          return;
+        }
+        const [list] = await db
+          .select()
+          .from(readingLists)
+          .where(eq(readingLists.id, listId))
+          .limit(1);
+        if (!list) {
+          res.status(404).json({ error: 'Lista não encontrada.' });
+          return;
+        }
+        if (req.user!.role !== 'admin' && list.teacherId !== req.user!.id) {
+          res.status(403).json({ error: 'Não tem permissão para editar esta lista.' });
+          return;
+        }
+        await db
+          .delete(readingListItems)
+          .where(and(eq(readingListItems.listId, listId), eq(readingListItems.bookId, bookId)));
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('Delete reading list item error:', error);
+        res.status(500).json({ error: 'Não foi possível remover o livro da lista.' });
+      }
+    },
+  );
+
+  // Reading Reports (accessible to Professors and Admin)
+  app.get(
+    '/api/admin/reports',
+    requireAuth,
+    requireRole('professor', 'admin'),
+    async (_req, res) => {
+      try {
+        const allBooks = await db.select().from(books);
+        const bySubjectMap = new Map<string, { reads: number; books: number }>();
+        const byGradeMap = new Map<string, { reads: number; books: number }>();
+        let totalReads = 0;
+
+        for (const b of allBooks) {
+          totalReads += b.readCount;
+          const s = bySubjectMap.get(b.subject) ?? { reads: 0, books: 0 };
+          s.reads += b.readCount;
+          s.books += 1;
+          bySubjectMap.set(b.subject, s);
+
+          const g = byGradeMap.get(b.grade) ?? { reads: 0, books: 0 };
+          g.reads += b.readCount;
+          g.books += 1;
+          byGradeMap.set(b.grade, g);
+        }
+
+        const bySubject = Array.from(bySubjectMap.entries())
+          .map(([subject, val]) => ({ subject, ...val }))
+          .sort((a, b) => b.reads - a.reads);
+
+        const byGrade = Array.from(byGradeMap.entries())
+          .map(([grade, val]) => ({ grade, ...val }))
+          .sort((a, b) => b.reads - a.reads);
+
+        const topBooks = [...allBooks]
+          .sort((a, b) => b.readCount - a.readCount)
+          .slice(0, 8)
+          .map((b) => ({
+            id: b.id,
+            title: b.title,
+            author: b.author,
+            grade: b.grade,
+            subject: b.subject,
+            category: b.category,
+            readCount: b.readCount,
+          }));
+
+        res.json({
+          totalReads,
+          totalBooks: allBooks.length,
+          bySubject,
+          byGrade,
+          topBooks,
+        });
+      } catch (error) {
+        console.error('Reports error:', error);
+        res.status(500).json({ error: 'Não foi possível gerar o relatório de leitura.' });
+      }
+    },
+  );
 
   // ---------------------------------------------------------------------------
   // Teacher & Admin Routes
@@ -1046,15 +1559,18 @@ async function startServer() {
     '/api/admin/books',
     requireAuth,
     requireRole('admin'),
-    upload.single('pdf'),
+    uploadBookFiles,
     async (req: AuthRequest, res) => {
       try {
-        const file = req.file;
-        if (!file) {
+        const files = req.files as { pdf?: Express.Multer.File[]; cover?: Express.Multer.File[] } | undefined;
+        const pdfFile = files?.pdf?.[0];
+        const coverFile = files?.cover?.[0];
+
+        if (!pdfFile) {
           res.status(400).json({ error: 'Envie o ficheiro PDF do livro.' });
           return;
         }
-        if (!isPdfMagicBytes(file.buffer)) {
+        if (!isPdfMagicBytes(pdfFile.buffer)) {
           res.status(400).json({ error: 'O ficheiro enviado não é um PDF válido.' });
           return;
         }
@@ -1068,7 +1584,7 @@ async function startServer() {
         const keywords = String(req.body?.keywords ?? '').trim().slice(0, 250);
         const licenseType = String(req.body?.licenseType ?? '').trim().slice(0, 100);
         const sourceInfo = String(req.body?.sourceInfo ?? '').trim().slice(0, 400);
-        const coverUrl = sanitizeImageUrl(String(req.body?.coverUrl ?? ''));
+        let coverUrl = sanitizeImageUrl(String(req.body?.coverUrl ?? ''));
         const allowDownload = req.body?.allowDownload === 'true' || req.body?.allowDownload === true;
         const isNew = req.body?.isNew !== 'false';
 
@@ -1083,13 +1599,33 @@ async function startServer() {
           return;
         }
 
-        let pageCount = 1;
+        let optimized: { buffer: Buffer; pageCount: number; savedBytes: number };
         try {
-          const parsed = await PDFDocument.load(file.buffer, { ignoreEncryption: true });
-          pageCount = Math.max(1, parsed.getPageCount());
+          optimized = await optimizePdfBuffer(pdfFile.buffer);
         } catch {
           res.status(400).json({ error: 'Não foi possível ler a estrutura deste PDF.' });
           return;
+        }
+
+        if (coverFile) {
+          if (coverFile.buffer.byteLength > 2 * 1024 * 1024) {
+            res.status(400).json({ error: 'A imagem de capa deve ter no máximo 2 MB.' });
+            return;
+          }
+          const ext = detectImageExtension(coverFile.buffer);
+          if (!ext) {
+            res.status(400).json({ error: 'Formato de capa inválido. Use JPG, PNG ou WebP.' });
+            return;
+          }
+          if (!fs.existsSync(COVER_STORAGE_DIR)) {
+            fs.mkdirSync(COVER_STORAGE_DIR, { recursive: true });
+          }
+          const coverFilename = `capa_${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
+          const coverTarget = resolveSafeCoverPath(coverFilename);
+          if (coverTarget) {
+            fs.writeFileSync(coverTarget, coverFile.buffer);
+            coverUrl = `/api/covers/${coverFilename}`;
+          }
         }
 
         if (!fs.existsSync(PDF_STORAGE_DIR)) {
@@ -1103,7 +1639,7 @@ async function startServer() {
           return;
         }
 
-        fs.writeFileSync(targetPath, file.buffer);
+        fs.writeFileSync(targetPath, optimized.buffer);
 
         const [created] = await db
           .insert(books)
@@ -1117,8 +1653,8 @@ async function startServer() {
             keywords,
             coverUrl,
             pdfFilename: safeFilename,
-            pageCount,
-            fileSizeBytes: file.buffer.byteLength,
+            pageCount: optimized.pageCount,
+            fileSizeBytes: optimized.buffer.byteLength,
             allowDownload,
             licenseType,
             sourceInfo,
@@ -1127,7 +1663,10 @@ async function startServer() {
           })
           .returning();
 
-        res.status(201).json({ book: created });
+        res.status(201).json({
+          book: created,
+          savedBytes: optimized.savedBytes,
+        });
       } catch (error) {
         console.error('Create book error:', error);
         res.status(500).json({ error: 'Não foi possível adicionar o livro.' });
@@ -1139,7 +1678,7 @@ async function startServer() {
     '/api/admin/books/:id',
     requireAuth,
     requireRole('admin'),
-    upload.single('pdf'),
+    uploadBookFiles,
     async (req: AuthRequest, res) => {
       try {
         const bookId = parsePositiveInt(req.params['id']);
@@ -1153,6 +1692,10 @@ async function startServer() {
           res.status(404).json({ error: 'Livro não encontrado.' });
           return;
         }
+
+        const files = req.files as { pdf?: Express.Multer.File[]; cover?: Express.Multer.File[] } | undefined;
+        const pdfFile = files?.pdf?.[0];
+        const coverFile = files?.cover?.[0];
 
         const title = String(req.body?.title ?? existing.title).trim().slice(0, 140);
         const author = String(req.body?.author ?? existing.author).trim().slice(0, 100);
@@ -1169,7 +1712,7 @@ async function startServer() {
         const sourceInfo = String(req.body?.sourceInfo ?? existing.sourceInfo)
           .trim()
           .slice(0, 400);
-        const coverUrl =
+        let coverUrl =
           req.body?.coverUrl !== undefined
             ? sanitizeImageUrl(String(req.body.coverUrl))
             : existing.coverUrl;
@@ -1182,22 +1725,45 @@ async function startServer() {
             ? req.body.isNew === 'true' || req.body.isNew === true
             : existing.isNew;
 
+        if (coverFile) {
+          if (coverFile.buffer.byteLength > 2 * 1024 * 1024) {
+            res.status(400).json({ error: 'A imagem de capa deve ter no máximo 2 MB.' });
+            return;
+          }
+          const ext = detectImageExtension(coverFile.buffer);
+          if (!ext) {
+            res.status(400).json({ error: 'Formato de capa inválido. Use JPG, PNG ou WebP.' });
+            return;
+          }
+          if (!fs.existsSync(COVER_STORAGE_DIR)) {
+            fs.mkdirSync(COVER_STORAGE_DIR, { recursive: true });
+          }
+          const coverFilename = `capa_${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
+          const coverTarget = resolveSafeCoverPath(coverFilename);
+          if (coverTarget) {
+            fs.writeFileSync(coverTarget, coverFile.buffer);
+            coverUrl = `/api/covers/${coverFilename}`;
+          }
+        }
+
         let pdfFilename = existing.pdfFilename;
         let pageCount = existing.pageCount;
         let fileSizeBytes = existing.fileSizeBytes;
+        let savedBytes = 0;
 
-        if (req.file) {
-          if (!isPdfMagicBytes(req.file.buffer)) {
+        if (pdfFile) {
+          if (!isPdfMagicBytes(pdfFile.buffer)) {
             res.status(400).json({ error: 'O novo ficheiro não é um PDF válido.' });
             return;
           }
-          const parsed = await PDFDocument.load(req.file.buffer, { ignoreEncryption: true });
-          pageCount = Math.max(1, parsed.getPageCount());
-          fileSizeBytes = req.file.buffer.byteLength;
+          const optimized = await optimizePdfBuffer(pdfFile.buffer);
+          pageCount = optimized.pageCount;
+          fileSizeBytes = optimized.buffer.byteLength;
+          savedBytes = optimized.savedBytes;
           pdfFilename = `livro_${crypto.randomUUID().replace(/-/g, '')}.pdf`;
           const targetPath = resolveSafePdfPath(pdfFilename);
           if (targetPath) {
-            fs.writeFileSync(targetPath, req.file.buffer);
+            fs.writeFileSync(targetPath, optimized.buffer);
           }
           const oldPath = resolveSafePdfPath(existing.pdfFilename);
           if (oldPath && fs.existsSync(oldPath)) {
@@ -1227,7 +1793,7 @@ async function startServer() {
           .where(eq(books.id, bookId))
           .returning();
 
-        res.json({ book: updated });
+        res.json({ book: updated, savedBytes });
       } catch (error) {
         console.error('Update book error:', error);
         res.status(500).json({ error: 'Não foi possível actualizar o livro.' });
@@ -1451,18 +2017,277 @@ async function startServer() {
     }
   });
 
+  // Admin: Quick temporary password reset
+  app.post(
+    '/api/admin/users/:id/reset-password',
+    requireAuth,
+    requireRole('admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetId = parsePositiveInt(req.params['id']);
+        if (!targetId) {
+          res.status(400).json({ error: 'Identificador inválido.' });
+          return;
+        }
+        const [existing] = await db
+          .select({ id: users.id, studentNumber: users.studentNumber, fullName: users.fullName })
+          .from(users)
+          .where(eq(users.id, targetId))
+          .limit(1);
+        if (!existing) {
+          res.status(404).json({ error: 'Utilizador não encontrado.' });
+          return;
+        }
+
+        const tempPassword = generateReadableTempPassword();
+        await db
+          .update(users)
+          .set({ passwordHash: hashPassword(tempPassword) })
+          .where(eq(users.id, targetId));
+
+        res.json({
+          userId: existing.id,
+          studentNumber: existing.studentNumber,
+          fullName: existing.fullName,
+          tempPassword,
+        });
+      } catch (error) {
+        console.error('Reset password error:', error);
+        res.status(500).json({ error: 'Não foi possível redefinir a palavra-passe.' });
+      }
+    },
+  );
+
+  // Admin: Bulk import students from CSV
+  app.post(
+    '/api/admin/users/import-csv',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      try {
+        const csvText = String(req.body?.csv ?? '').trim();
+        if (!csvText) {
+          res.status(400).json({ error: 'Envie um ficheiro ou texto CSV com os alunos.' });
+          return;
+        }
+
+        const lines = csvText
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        if (lines.length === 0) {
+          res.status(400).json({ error: 'O ficheiro CSV está vazio.' });
+          return;
+        }
+        if (lines.length > 501) {
+          res.status(400).json({ error: 'Limite de 500 alunos por importação CSV.' });
+          return;
+        }
+
+        const firstLine = lines[0] ?? '';
+        const delimiter = firstLine.includes(';') ? ';' : ',';
+        const firstCols = parseCsvLine(firstLine, delimiter).map((c) => c.toLowerCase());
+        const looksLikeHeader =
+          firstCols.some((c) => c.includes('numero') || c.includes('student') || c === 'nome');
+        const startIdx = looksLikeHeader ? 1 : 0;
+
+        const created: Array<{
+          studentNumber: string;
+          fullName: string;
+          grade: string;
+          tempPassword?: string;
+        }> = [];
+        const skipped: Array<{ line: number; studentNumber: string; reason: string }> = [];
+
+        for (let i = startIdx; i < lines.length; i++) {
+          const lineNum = i + 1;
+          const cols = parseCsvLine(lines[i] ?? '', delimiter);
+          const studentNumber = String(cols[0] ?? '')
+            .trim()
+            .toUpperCase();
+          const fullName = String(cols[1] ?? '')
+            .trim()
+            .slice(0, 80);
+          let grade = String(cols[2] ?? '10.ª').trim();
+          const providedPassword = String(cols[3] ?? '').trim();
+
+          // Normalize common grade inputs like "10", "10a", "10ª" -> "10.ª"
+          const gradeDigits = grade.replace(/[^0-9]/g, '');
+          if (['8', '9', '10', '11', '12'].includes(gradeDigits)) {
+            grade = `${gradeDigits}.ª`;
+          }
+
+          if (!/^[A-Z0-9._-]{3,32}$/.test(studentNumber)) {
+            skipped.push({ line: lineNum, studentNumber, reason: 'Número de estudante inválido' });
+            continue;
+          }
+          if (fullName.length < 3) {
+            skipped.push({ line: lineNum, studentNumber, reason: 'Nome demasiado curto' });
+            continue;
+          }
+          if (!VALID_GRADES.has(grade) || grade === 'Todas') {
+            skipped.push({ line: lineNum, studentNumber, reason: 'Classe inválida (use 8.ª a 12.ª)' });
+            continue;
+          }
+
+          const existing = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.studentNumber, studentNumber))
+            .limit(1);
+          if (existing.length > 0) {
+            skipped.push({ line: lineNum, studentNumber, reason: 'Já existe uma conta com este número' });
+            continue;
+          }
+
+          const tempPassword =
+            providedPassword.length >= 6 ? providedPassword : generateReadableTempPassword();
+
+          await db.insert(users).values({
+            studentNumber,
+            fullName,
+            role: 'aluno',
+            grade,
+            passwordHash: hashPassword(tempPassword),
+            active: true,
+          });
+
+          created.push({
+            studentNumber,
+            fullName,
+            grade,
+            tempPassword: providedPassword.length >= 6 ? undefined : tempPassword,
+          });
+        }
+
+        res.json({ created, skipped });
+      } catch (error) {
+        console.error('CSV import error:', error);
+        res.status(500).json({ error: 'Não foi possível importar o ficheiro CSV.' });
+      }
+    },
+  );
+
+  // Admin: Editable subjects & categories
+  app.post(
+    '/api/admin/catalog-options',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      try {
+        const kind = String(req.body?.kind ?? '').trim();
+        const name = String(req.body?.name ?? '').trim().slice(0, 60);
+        if ((kind !== 'subject' && kind !== 'category') || name.length < 2) {
+          res.status(400).json({ error: 'Indique um tipo válido e um nome (mín. 2 letras).' });
+          return;
+        }
+        const [created] = await db
+          .insert(catalogOptions)
+          .values({ kind, name })
+          .onConflictDoNothing()
+          .returning();
+        if (!created) {
+          res.status(409).json({ error: 'Essa opção já existe.' });
+          return;
+        }
+        res.status(201).json({ option: created });
+      } catch (error) {
+        console.error('Create catalog option error:', error);
+        res.status(500).json({ error: 'Não foi possível adicionar a opção.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/admin/catalog-options/:id',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      try {
+        const id = parsePositiveInt(req.params['id']);
+        if (!id) {
+          res.status(400).json({ error: 'Identificador inválido.' });
+          return;
+        }
+        await db.delete(catalogOptions).where(eq(catalogOptions.id, id));
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('Delete catalog option error:', error);
+        res.status(500).json({ error: 'Não foi possível remover a opção.' });
+      }
+    },
+  );
+
+  // Admin: Library announcements
+  app.post(
+    '/api/admin/announcements',
+    requireAuth,
+    requireRole('admin'),
+    async (req: AuthRequest, res) => {
+      try {
+        const title = String(req.body?.title ?? '').trim().slice(0, 140);
+        const body = String(req.body?.body ?? '').trim().slice(0, 600);
+        const pinned = req.body?.pinned === true || req.body?.pinned === 'true';
+        if (title.length < 3 || body.length < 5) {
+          res.status(400).json({ error: 'Preencha o título e o texto do aviso.' });
+          return;
+        }
+        const [created] = await db
+          .insert(announcements)
+          .values({
+            title,
+            body,
+            pinned,
+            authorId: req.user!.id,
+          })
+          .returning();
+        res.status(201).json({ announcement: created });
+      } catch (error) {
+        console.error('Create announcement error:', error);
+        res.status(500).json({ error: 'Não foi possível publicar o aviso.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/admin/announcements/:id',
+    requireAuth,
+    requireRole('admin'),
+    async (req, res) => {
+      try {
+        const id = parsePositiveInt(req.params['id']);
+        if (!id) {
+          res.status(400).json({ error: 'Identificador inválido.' });
+          return;
+        }
+        await db.delete(announcements).where(eq(announcements.id, id));
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('Delete announcement error:', error);
+        res.status(500).json({ error: 'Não foi possível remover o aviso.' });
+      }
+    },
+  );
+
   // Catch multer errors cleanly in Portuguese
   app.use((err: Error, _req: Request, res: Response, next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
       res.status(400).json({
         error:
           err.code === 'LIMIT_FILE_SIZE'
-            ? 'O ficheiro PDF excede o limite de 15 MB. Comprima o PDF antes de enviar.'
-            : 'Erro ao carregar o ficheiro PDF.',
+            ? 'O ficheiro excede o limite permitido (PDF até 15 MB, capa até 2 MB).'
+            : 'Erro ao carregar o ficheiro.',
       });
       return;
     }
-    if (err.message === 'Apenas ficheiros PDF são permitidos.') {
+    if (
+      err.message === 'Apenas ficheiros PDF são permitidos.' ||
+      err.message === 'A capa deve ser uma imagem JPG, PNG ou WebP.' ||
+      err.message === 'Campo de ficheiro não permitido.'
+    ) {
       res.status(400).json({ error: err.message });
       return;
     }

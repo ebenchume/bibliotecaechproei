@@ -13,6 +13,7 @@ import {
   Minimize2,
   Moon,
   Search,
+  StickyNote,
   Sun,
   Trash2,
   X,
@@ -23,9 +24,10 @@ import { apiFetch, fetchAuthorizedBlob, getAuthToken } from '../lib/api.ts';
 import {
   getOfflineBook,
   getOfflineProgress,
+  markOfflineProgressSynced,
   saveOfflineProgress,
 } from '../lib/offlineStore.ts';
-import type { BookItem, BookmarkItem } from '../types.ts';
+import type { BookItem, BookmarkItem, ReadingNoteItem } from '../types.ts';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -64,6 +66,13 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
   const [bookmarksList, setBookmarksList] = useState<BookmarkItem[]>(book.bookmarks ?? []);
   const [bookmarkLabel, setBookmarkLabel] = useState('');
   const [savingBookmark, setSavingBookmark] = useState(false);
+
+  // Personal study notes
+  const [showNotes, setShowNotes] = useState(false);
+  const [notesList, setNotesList] = useState<ReadingNoteItem[]>(book.notes ?? []);
+  const [noteContent, setNoteContent] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteFeedback, setNoteFeedback] = useState('');
 
   // Text search inside PDF
   const [showSearch, setShowSearch] = useState(false);
@@ -117,12 +126,13 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
         setCurrentPage(safePage);
         setPageInput(String(safePage));
 
-        // Load latest bookmarks if online
+        // Load latest bookmarks and notes if online
         if (navigator.onLine) {
           apiFetch<{ book: BookItem }>(`/api/books/${book.id}`)
             .then((res) => {
-              if (!cancelled && res.book.bookmarks) {
-                setBookmarksList(res.book.bookmarks);
+              if (!cancelled) {
+                if (res.book.bookmarks) setBookmarksList(res.book.bookmarks);
+                if (res.book.notes) setNotesList(res.book.notes);
               }
             })
             .catch(() => {});
@@ -218,7 +228,7 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
   useEffect(() => {
     if (!pdfDoc) return;
     setPageInput(String(currentPage));
-    saveOfflineProgress(book.id, currentPage);
+    saveOfflineProgress(book.id, currentPage, true);
     onProgressUpdated(book.id, currentPage);
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -227,7 +237,11 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
         apiFetch(`/api/books/${book.id}/progress`, {
           method: 'PUT',
           body: JSON.stringify({ lastPage: currentPage }),
-        }).catch(() => {});
+        })
+          .then(() => markOfflineProgressSynced(book.id))
+          .catch(() => {
+            // Keep pendingSync=true for automatic sync on reconnection
+          });
       }
     }, 600);
 
@@ -337,6 +351,39 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
     }
   };
 
+  const handleAddNote = async (e: FormEvent) => {
+    e.preventDefault();
+    const content = noteContent.trim();
+    if (content.length < 2) return;
+    setNoteFeedback('');
+    if (!navigator.onLine) {
+      setNoteFeedback('Ligue-se à internet para guardar novas notas pessoais.');
+      return;
+    }
+    setSavingNote(true);
+    try {
+      const res = await apiFetch<{ note: ReadingNoteItem }>(`/api/books/${book.id}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({ page: currentPage, content }),
+      });
+      setNotesList((prev) => [...prev, res.note].sort((a, b) => a.page - b.page));
+      setNoteContent('');
+    } catch (err) {
+      setNoteFeedback(err instanceof Error ? err.message : 'Erro ao guardar a nota.');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteNote = async (id: number) => {
+    try {
+      await apiFetch(`/api/notes/${id}`, { method: 'DELETE' });
+      setNotesList((prev) => prev.filter((n) => n.id !== id));
+    } catch {
+      // ignore
+    }
+  };
+
   const handleDownload = async () => {
     if (!book.allowDownload) return;
     try {
@@ -405,6 +452,7 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
             onClick={() => {
               setShowSearch((prev) => !prev);
               setShowBookmarks(false);
+              setShowNotes(false);
             }}
             className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg cursor-pointer ${
               showSearch
@@ -424,6 +472,7 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
             onClick={() => {
               setShowBookmarks((prev) => !prev);
               setShowSearch(false);
+              setShowNotes(false);
             }}
             className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg cursor-pointer ${
               showBookmarks
@@ -439,6 +488,26 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
               className="h-4.5 w-4.5"
               fill={isCurrentPageBookmarked ? 'currentColor' : 'none'}
             />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowNotes((prev) => !prev);
+              setShowBookmarks(false);
+              setShowSearch(false);
+            }}
+            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg cursor-pointer ${
+              showNotes
+                ? 'bg-blue-700 text-white'
+                : nightMode
+                  ? 'hover:bg-slate-800'
+                  : 'hover:bg-slate-100'
+            }`}
+            title="Notas pessoais"
+            aria-label="Notas pessoais"
+          >
+            <StickyNote className="h-4.5 w-4.5" />
           </button>
 
           <button
@@ -661,6 +730,86 @@ export function PdfReaderPage({ book, onClose, onProgressUpdated }: PdfReaderPag
             ) : (
               <p className="text-xs text-slate-500">
                 Ainda não marcou nenhuma página neste livro.
+              </p>
+            )}
+          </aside>
+        )}
+
+        {/* Personal study notes panel */}
+        {showNotes && (
+          <aside
+            className={`absolute sm:static right-0 inset-y-0 z-20 w-80 max-w-[90vw] border-l p-4 overflow-y-auto flex flex-col gap-4 ${
+              nightMode
+                ? 'bg-slate-900 border-slate-800 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold">Notas pessoais</h2>
+              <button
+                type="button"
+                onClick={() => setShowNotes(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Fechar notas pessoais"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddNote} className="space-y-2">
+              <textarea
+                rows={3}
+                value={noteContent}
+                onChange={(e) => setNoteContent(e.target.value)}
+                maxLength={600}
+                placeholder={`Apontamento para a página ${currentPage}…`}
+                className={`w-full rounded-lg border p-2.5 text-sm outline-none resize-none ${
+                  nightMode
+                    ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-400'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              />
+              {noteFeedback && (
+                <p className="text-xs text-red-500">{noteFeedback}</p>
+              )}
+              <button
+                type="submit"
+                disabled={savingNote || noteContent.trim().length < 2}
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+              >
+                <StickyNote className="h-4 w-4" />
+                {savingNote ? 'A guardar…' : `Guardar nota na pág. ${currentPage}`}
+              </button>
+            </form>
+
+            {notesList.length > 0 ? (
+              <ul className="divide-y divide-slate-200/40">
+                {notesList.map((note) => (
+                  <li key={note.id} className="py-3 flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => goToPage(note.page)}
+                      className="min-w-0 text-left flex-1 cursor-pointer hover:text-blue-600"
+                    >
+                      <p className="text-xs font-bold tabular-nums">Página {note.page}</p>
+                      <p className="mt-1 text-xs opacity-90 whitespace-pre-wrap break-words">
+                        {note.content}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNote(note.id)}
+                      className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer shrink-0"
+                      aria-label="Apagar nota"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Ainda não guardou apontamentos neste livro. Use este espaço para rever antes dos testes.
               </p>
             )}
           </aside>

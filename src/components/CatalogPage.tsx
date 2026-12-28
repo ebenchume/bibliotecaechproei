@@ -1,23 +1,28 @@
 import { useMemo, useState } from 'react';
-import { RotateCcw, Search } from 'lucide-react';
+import { ClipboardList, RotateCcw, Search } from 'lucide-react';
 import {
   CATEGORIES,
   DAILY_READING_CATEGORIES,
   GRADES,
   isDailyReadingCategory,
+  isExamCategory,
   SUBJECTS,
   type BookItem,
+  type ReadingListItem,
   type User,
 } from '../types.ts';
 import { BookCard } from './BookCard.tsx';
 
-export type CatalogMode = 'classes' | 'leitura-diaria' | 'todos';
+export type CatalogMode = 'classes' | 'exames' | 'leitura-diaria' | 'listas' | 'todos';
 export type CatalogSection = 'todos' | 'novos' | 'populares' | 'recomendados';
 
 interface CatalogPageProps {
   user: User;
   books: BookItem[];
   offlineIds: Set<number>;
+  subjects?: string[];
+  categories?: string[];
+  readingLists?: ReadingListItem[];
   initialQuery?: string;
   initialGrade?: string;
   initialMode?: CatalogMode;
@@ -45,12 +50,17 @@ export function CatalogPage({
   user,
   books,
   offlineIds,
+  subjects: dynamicSubjects,
+  categories: dynamicCategories,
+  readingLists = [],
   initialQuery = '',
   initialGrade,
   initialMode = 'classes',
   initialSection = 'todos',
   onOpenBook,
 }: CatalogPageProps) {
+  const subjectList = dynamicSubjects && dynamicSubjects.length > 0 ? dynamicSubjects : [...SUBJECTS];
+  const categoryList = dynamicCategories && dynamicCategories.length > 0 ? dynamicCategories : [...CATEGORIES];
   const orderedGrades = useMemo(() => sortGradesStudentFirst(user.grade), [user.grade]);
 
   const defaultGrade = useMemo(() => {
@@ -73,6 +83,14 @@ export function CatalogPage({
       list = list.filter((b) => isDailyReadingCategory(b.category));
       if (category !== 'Todas') {
         list = list.filter((b) => b.category === category);
+      }
+    } else if (mode === 'exames') {
+      list = list.filter((b) => isExamCategory(b.category));
+      if (selectedGrade !== 'Todas') {
+        list = list.filter((b) => b.grade === selectedGrade || b.grade === 'Todas');
+      }
+      if (subject !== 'Todas') {
+        list = list.filter((b) => b.subject === subject);
       }
     } else if (mode === 'classes') {
       if (selectedGrade !== 'Todas') {
@@ -126,8 +144,8 @@ export function CatalogPage({
 
         const subjectsPresent = Array.from(new Set(gradeBooks.map((b) => b.subject))).sort(
           (a, b) => {
-            const idxA = (SUBJECTS as readonly string[]).indexOf(a);
-            const idxB = (SUBJECTS as readonly string[]).indexOf(b);
+            const idxA = subjectList.indexOf(a);
+            const idxB = subjectList.indexOf(b);
             if (idxA === -1 && idxB === -1) return a.localeCompare(b);
             if (idxA === -1) return 1;
             if (idxB === -1) return -1;
@@ -143,7 +161,23 @@ export function CatalogPage({
         return { grade: g, total: gradeBooks.length, subjectGroups };
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-  }, [filteredBooks, orderedGrades, selectedGrade]);
+  }, [filteredBooks, orderedGrades, selectedGrade, subjectList]);
+
+  const filteredReadingLists = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let lists = readingLists;
+    if (selectedGrade !== 'Todas') {
+      lists = lists.filter((l) => l.grade === selectedGrade || l.grade === 'Todas');
+    }
+    if (q) {
+      lists = lists.filter((l) =>
+        `${l.title} ${l.teacherName} ${l.classGroup} ${l.trimester} ${l.subject} ${l.description}`
+          .toLowerCase()
+          .includes(q),
+      );
+    }
+    return lists;
+  }, [readingLists, selectedGrade, query]);
 
   // Group books by category inside "Leitura diária"
   const groupedDailyReading = useMemo(() => {
@@ -191,7 +225,9 @@ export function CatalogPage({
         {(
           [
             { key: 'classes', label: 'Por classe e disciplina' },
+            { key: 'exames', label: 'Exames e fichas' },
             { key: 'leitura-diaria', label: 'Leitura diária' },
+            { key: 'listas', label: `Listas (${readingLists.length})` },
             { key: 'todos', label: 'Todos os livros' },
           ] as Array<{ key: CatalogMode; label: string }>
         ).map((tab) => (
@@ -202,7 +238,9 @@ export function CatalogPage({
               setMode(tab.key);
               setCategory('Todas');
               setSubject('Todas');
-              if (tab.key === 'leitura-diaria') setSelectedGrade('Todas');
+              if (tab.key === 'leitura-diaria' || tab.key === 'exames' || tab.key === 'listas') {
+                setSelectedGrade('Todas');
+              }
               if (tab.key === 'classes' && selectedGrade === 'Todas' && user.grade) {
                 setSelectedGrade(user.grade);
               }
@@ -232,15 +270,33 @@ export function CatalogPage({
         </div>
 
         {/* Class tabs (student's class comes first) */}
-        {mode === 'classes' && (
+        {(mode === 'classes' || mode === 'exames' || mode === 'listas') && (
           <div className="space-y-2">
             <p className="text-xs font-medium text-slate-600">
-              Escolher classe{user.grade ? ` (a sua classe ${user.grade} aparece primeiro)` : ''}:
+              {mode === 'exames'
+                ? 'Filtrar exames e fichas de apoio (destaque para a 10.ª e 12.ª classe):'
+                : mode === 'listas'
+                  ? 'Filtrar listas de leitura por classe:'
+                  : `Escolher classe${user.grade ? ` (a sua classe ${user.grade} aparece primeiro)` : ''}:`}
             </p>
             <div className="flex flex-wrap gap-2">
+              {mode !== 'classes' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedGrade('Todas')}
+                  className={`min-h-[40px] rounded-lg border px-4 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    selectedGrade === 'Todas'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Todas as classes
+                </button>
+              )}
               {orderedGrades.map((g) => {
                 const isActive = selectedGrade === g;
                 const isMine = user.grade === g;
+                const isExamKey = mode === 'exames' && (g === '10.ª' || g === '12.ª');
                 return (
                   <button
                     key={g}
@@ -249,26 +305,28 @@ export function CatalogPage({
                     className={`min-h-[40px] rounded-lg border px-4 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       isActive
                         ? 'border-blue-700 bg-blue-700 text-white'
-                        : isMine
+                        : isMine || isExamKey
                           ? 'border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100'
                           : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    {g} Classe{isMine ? ' (minha)' : ''}
+                    {g} Classe{isMine ? ' (minha)' : isExamKey ? ' · Exame' : ''}
                   </button>
                 );
               })}
-              <button
-                type="button"
-                onClick={() => setSelectedGrade('Todas')}
-                className={`min-h-[40px] rounded-lg border px-4 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  selectedGrade === 'Todas'
-                    ? 'border-blue-700 bg-blue-700 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                Todas as classes
-              </button>
+              {mode === 'classes' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedGrade('Todas')}
+                  className={`min-h-[40px] rounded-lg border px-4 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    selectedGrade === 'Todas'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Todas as classes
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -310,92 +368,95 @@ export function CatalogPage({
         )}
 
         {/* Dropdowns for subject / category / highlight section */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {mode !== 'leitura-diaria' && (
+        {mode !== 'listas' && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {mode !== 'leitura-diaria' && (
+              <div>
+                <label htmlFor="cat-subject" className="block text-xs font-medium text-slate-600 mb-1">
+                  Disciplina
+                </label>
+                <select
+                  id="cat-subject"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
+                >
+                  <option value="Todas">Todas as disciplinas</option>
+                  {subjectList.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {mode !== 'leitura-diaria' && mode !== 'exames' && (
+              <div>
+                <label htmlFor="cat-category" className="block text-xs font-medium text-slate-600 mb-1">
+                  Categoria
+                </label>
+                <select
+                  id="cat-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
+                >
+                  <option value="Todas">Todas as categorias</option>
+                  {categoryList.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {mode === 'todos' && (
+              <div>
+                <label htmlFor="cat-grade" className="block text-xs font-medium text-slate-600 mb-1">
+                  Classe
+                </label>
+                <select
+                  id="cat-grade"
+                  value={selectedGrade}
+                  onChange={(e) => setSelectedGrade(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
+                >
+                  <option value="Todas">Todas as classes</option>
+                  {orderedGrades.map((g) => (
+                    <option key={g} value={g}>
+                      {g} Classe{user.grade === g ? ' (minha)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
-              <label htmlFor="cat-subject" className="block text-xs font-medium text-slate-600 mb-1">
-                Disciplina
+              <label htmlFor="cat-section" className="block text-xs font-medium text-slate-600 mb-1">
+                Secção
               </label>
               <select
-                id="cat-subject"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                id="cat-section"
+                value={section}
+                onChange={(e) => setSection(e.target.value as CatalogSection)}
                 className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
               >
-                <option value="Todas">Todas as disciplinas</option>
-                {SUBJECTS.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
+                <option value="todos">Todos os títulos</option>
+                <option value="novos">Novos</option>
+                <option value="populares">Mais lidos</option>
+                <option value="recomendados">Recomendados pelo professor</option>
               </select>
             </div>
-          )}
-
-          {mode !== 'leitura-diaria' && (
-            <div>
-              <label htmlFor="cat-category" className="block text-xs font-medium text-slate-600 mb-1">
-                Categoria
-              </label>
-              <select
-                id="cat-category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
-              >
-                <option value="Todas">Todas as categorias</option>
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {mode === 'todos' && (
-            <div>
-              <label htmlFor="cat-grade" className="block text-xs font-medium text-slate-600 mb-1">
-                Classe
-              </label>
-              <select
-                id="cat-grade"
-                value={selectedGrade}
-                onChange={(e) => setSelectedGrade(e.target.value)}
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
-              >
-                <option value="Todas">Todas as classes</option>
-                {orderedGrades.map((g) => (
-                  <option key={g} value={g}>
-                    {g} Classe{user.grade === g ? ' (minha)' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="cat-section" className="block text-xs font-medium text-slate-600 mb-1">
-              Secção
-            </label>
-            <select
-              id="cat-section"
-              value={section}
-              onChange={(e) => setSection(e.target.value as CatalogSection)}
-              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-700 outline-none"
-            >
-              <option value="todos">Todos os títulos</option>
-              <option value="novos">Novos</option>
-              <option value="populares">Mais lidos</option>
-              <option value="recomendados">Recomendados pelo professor</option>
-            </select>
           </div>
-        </div>
+        )}
 
         <div className="flex items-center justify-between gap-4 pt-1 text-sm text-slate-600">
           <span className="tabular-nums">
-            {filteredBooks.length}{' '}
-            {filteredBooks.length === 1 ? 'livro encontrado' : 'livros encontrados'}
+            {mode === 'listas'
+              ? `${filteredReadingLists.length} ${filteredReadingLists.length === 1 ? 'lista encontrada' : 'listas encontradas'}`
+              : `${filteredBooks.length} ${filteredBooks.length === 1 ? 'livro encontrado' : 'livros encontrados'}`}
           </span>
           {hasFilters && (
             <button
@@ -411,7 +472,79 @@ export function CatalogPage({
       </div>
 
       {/* Results View */}
-      {filteredBooks.length === 0 ? (
+      {mode === 'listas' ? (
+        filteredReadingLists.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-2">
+            <ClipboardList className="mx-auto h-7 w-7 text-slate-400" />
+            <p className="text-base font-semibold text-slate-900">
+              Nenhuma lista de leitura disponível para esta selecção.
+            </p>
+            <p className="text-sm text-slate-600">
+              Os professores podem criar listas por trimestre e turma no Painel da biblioteca.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {filteredReadingLists.map((list) => (
+              <article
+                key={list.id}
+                className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">{list.title}</h2>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      {list.trimester} · {list.grade} Classe
+                      {list.classGroup ? ` (${list.classGroup})` : ''}
+                      {list.subject ? ` · ${list.subject}` : ''} · Prof. {list.teacherName}
+                    </p>
+                  </div>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    {list.items.length} {list.items.length === 1 ? 'livro' : 'livros'}
+                  </span>
+                </div>
+                {list.description && (
+                  <p className="text-sm text-slate-700 leading-relaxed">{list.description}</p>
+                )}
+                {list.items.length > 0 ? (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {list.items.map((item) => (
+                      <button
+                        key={item.itemId}
+                        type="button"
+                        onClick={() => onOpenBook(item.bookId)}
+                        className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40 cursor-pointer"
+                      >
+                        {item.coverUrl ? (
+                          <img
+                            src={item.coverUrl}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="h-18 w-13 shrink-0 rounded-md object-cover bg-blue-900"
+                          />
+                        ) : (
+                          <div className="h-18 w-13 shrink-0 rounded-md bg-blue-900" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 line-clamp-2">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-slate-600 truncate">{item.author}</p>
+                          <p className="text-[11px] text-blue-700 mt-1">
+                            {item.grade} · {item.subject}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">Esta lista ainda não tem livros associados.</p>
+                )}
+              </article>
+            ))}
+          </div>
+        )
+      ) : filteredBooks.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-3">
           <p className="text-base font-semibold text-slate-900">
             Nenhum livro encontrado nesta selecção.
