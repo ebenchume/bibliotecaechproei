@@ -11,14 +11,33 @@ export function getAuthToken(): string | null {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  needsReload?: boolean;
+  constructor(message: string, status: number, needsReload = false) {
     super(message);
     this.status = status;
+    this.needsReload = needsReload;
   }
+}
+
+const SESSION_EXPIRED_MESSAGE =
+  'A sessão de acesso expirou ou os cookies do navegador estão bloqueados. Recarregue a página e tente novamente.';
+
+function isProxyAuthRedirect(res: Response): boolean {
+  if (res.type === 'opaqueredirect') return true;
+  if (res.redirected && res.url) {
+    return (
+      res.url.includes('__cookie_check.html') ||
+      res.url.includes('applet-auth-bridge')
+    );
+  }
+  return false;
 }
 
 function describeNonJsonHttpError(status: number, url: string): string {
   const path = url.split('?')[0] || url;
+  if (status === 405) {
+    return `O endereço recusou o pedido (HTTP 405 em ${path}). Recarregue a página (ou abra a aplicação num separador próprio) e verifique se o servidor está activo.`;
+  }
   if (status === 413) {
     return 'O ficheiro ou pedido é demasiado grande para o servidor (máx. recomendado: 3 a 10 MB para PDFs).';
   }
@@ -36,14 +55,27 @@ function describeNonJsonHttpError(status: number, url: string): string {
 
 async function fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
   const method = (options.method || 'GET').toUpperCase();
+  const requestInit: RequestInit = {
+    credentials: 'include',
+    redirect: 'manual',
+    ...options,
+  };
   try {
-    const res = await fetch(url, options);
+    const res = await fetch(url, requestInit);
+    if (isProxyAuthRedirect(res)) {
+      throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, true);
+    }
     if (method === 'GET' && (res.status === 502 || res.status === 503 || res.status === 504)) {
       await new Promise((r) => setTimeout(r, 700));
-      return await fetch(url, options);
+      const retryRes = await fetch(url, requestInit);
+      if (isProxyAuthRedirect(retryRes)) {
+        throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, true);
+      }
+      return retryRes;
     }
     return res;
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
     throw new ApiError(
       'Sem ligação ao servidor. Verifique a internet e tente novamente.',
       0,
@@ -80,7 +112,11 @@ export async function apiFetch<T = unknown>(
     } catch {
       // Ignore JSON parse errors on non-JSON responses
     }
-    throw new ApiError(message || describeNonJsonHttpError(res.status, url), res.status);
+    throw new ApiError(
+      message || describeNonJsonHttpError(res.status, url),
+      res.status,
+      res.status === 405,
+    );
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -88,6 +124,7 @@ export async function apiFetch<T = unknown>(
     throw new ApiError(
       `O servidor devolveu uma página HTML em vez de dados JSON (em ${url.split('?')[0]}). Recarregue a página e tente novamente.`,
       res.status || 502,
+      true,
     );
   }
 
@@ -120,13 +157,18 @@ export async function fetchAuthorizedBlob(url: string): Promise<Blob> {
     } catch {
       // ignore
     }
-    throw new ApiError(message || describeNonJsonHttpError(res.status, url), res.status);
+    throw new ApiError(
+      message || describeNonJsonHttpError(res.status, url),
+      res.status,
+      res.status === 405,
+    );
   }
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('text/html')) {
     throw new ApiError(
       'O servidor devolveu uma página HTML em vez do ficheiro PDF. Recarregue a página e tente novamente.',
       502,
+      true,
     );
   }
   return res.blob();

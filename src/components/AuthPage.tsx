@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BookOpen, Eye, EyeOff, ShieldCheck } from 'lucide-react';
-import { apiFetch } from '../lib/api.ts';
+import { BookOpen, Eye, EyeOff, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ApiError, apiFetch } from '../lib/api.ts';
 import { GRADES, type User } from '../types.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
@@ -26,6 +26,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [needsReload, setNeedsReload] = useState(false);
   const [heroError, setHeroError] = useState(false);
 
   useEffect(() => {
@@ -36,8 +37,12 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
         setAdminExists(data.adminExists);
         setHasEnvAdminPasscode(data.hasEnvAdminPasscode);
       })
-      .catch(() => {
-        // Ignore silently when offline
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof ApiError && err.needsReload) {
+          setError(err.message);
+          setNeedsReload(true);
+        }
       });
     return () => {
       active = false;
@@ -47,6 +52,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+    setNeedsReload(false);
     setLoading(true);
     try {
       if (mode === 'login') {
@@ -75,6 +81,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ocorreu um erro. Tente novamente.');
+      setNeedsReload(err instanceof ApiError && Boolean(err.needsReload));
     } finally {
       setLoading(false);
     }
@@ -207,9 +214,19 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
             {error && (
               <div
                 role="alert"
-                className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+                className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 space-y-2.5"
               >
-                {error}
+                <p>{error}</p>
+                {needsReload && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="inline-flex min-h-[38px] items-center gap-2 rounded-md border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-800 hover:bg-red-100/60 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    Recarregar página
+                  </button>
+                )}
               </div>
             )}
 
