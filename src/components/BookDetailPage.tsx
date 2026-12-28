@@ -212,7 +212,17 @@ export function BookDetailPage({
           <p className="text-base leading-relaxed text-slate-700 max-w-2xl">{book.description}</p>
 
           {/* Key metadata grid */}
-          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-4 border-y border-slate-200 py-4 text-sm">
+          <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 border-y border-slate-200 py-4 text-sm">
+            <div>
+              <dt className="text-slate-500">Classe</dt>
+              <dd className="mt-0.5 font-semibold text-slate-900">
+                {book.grade === 'Todas' ? 'Todas as classes' : `${book.grade} Classe`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Disciplina</dt>
+              <dd className="mt-0.5 font-semibold text-slate-900">{book.subject}</dd>
+            </div>
             <div>
               <dt className="text-slate-500">Número de páginas</dt>
               <dd className="mt-0.5 font-semibold text-slate-900 tabular-nums">
@@ -223,12 +233,6 @@ export function BookDetailPage({
               <dt className="text-slate-500">Tamanho do ficheiro</dt>
               <dd className="mt-0.5 font-semibold text-slate-900 tabular-nums">
                 {formatBytes(book.fileSizeBytes)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-slate-500">Descarregamento</dt>
-              <dd className="mt-0.5 font-semibold text-slate-900">
-                {book.allowDownload ? 'Permitido pelo admin' : 'Apenas leitura online'}
               </dd>
             </div>
           </dl>

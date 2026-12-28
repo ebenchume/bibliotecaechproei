@@ -111,7 +111,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
               Biblioteca Online da Escola Secundária echpro, ei
             </h1>
             <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-600">
-              Procure manuais da 7.ª à 12.ª classe, obras de literatura e apontamentos em PDF,
+              Procure manuais da 8.ª à 12.ª classe, leitura diária e apontamentos em PDF,
               leia directamente no telemóvel e guarde livros para estudar mesmo sem internet.
             </p>
           </div>
@@ -139,7 +139,7 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
 
           <div className="grid grid-cols-3 gap-4 border-t border-slate-200 pt-5 text-sm">
             <div>
-              <p className="font-display font-bold text-slate-900">7.ª à 12.ª</p>
+              <p className="font-display font-bold text-slate-900">8.ª à 12.ª</p>
               <p className="text-xs text-slate-600 mt-0.5">Classes organizadas</p>
             </div>
             <div>

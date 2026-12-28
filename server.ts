@@ -36,7 +36,8 @@ import { seedInitialCatalog } from './src/server/seed.ts';
 const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
 
-const VALID_GRADES = new Set(['7.ª', '8.ª', '9.ª', '10.ª', '11.ª', '12.ª', 'Todas']);
+const VALID_GRADES = new Set(['8.ª', '9.ª', '10.ª', '11.ª', '12.ª', 'Todas']);
+const DAILY_READING_SET = new Set(['Romances', 'Contos', 'Poesia', 'Cultura Geral']);
 const VALID_ROLES = new Set<UserRole>(['aluno', 'professor', 'admin']);
 const VALID_SUGGESTION_STATUS = new Set(['pendente', 'aprovado', 'recusado']);
 const SAFE_PDF_REGEX = /^[a-zA-Z0-9_-]+\.pdf$/;
@@ -271,7 +272,7 @@ async function startServer() {
         return;
       }
       if (!VALID_GRADES.has(grade) || grade === 'Todas') {
-        res.status(400).json({ error: 'Seleccione uma classe válida (7.ª a 12.ª).' });
+        res.status(400).json({ error: 'Seleccione uma classe válida (8.ª a 12.ª).' });
         return;
       }
       if (password.length < 6) {
@@ -513,15 +514,20 @@ async function startServer() {
         enriched = enriched.filter((b) => b.category === categoryFilter);
       }
       if (q) {
-        enriched = enriched.filter(
-          (b) =>
+        const normalizedQ = q.replace(/\./g, '').replace(/ª/g, 'a');
+        enriched = enriched.filter((b) => {
+          const gradeNorm = b.grade.toLowerCase().replace(/\./g, '').replace(/ª/g, 'a');
+          return (
             b.title.toLowerCase().includes(q) ||
             b.author.toLowerCase().includes(q) ||
             b.subject.toLowerCase().includes(q) ||
             b.category.toLowerCase().includes(q) ||
+            b.grade.toLowerCase().includes(q) ||
+            gradeNorm.includes(normalizedQ) ||
             b.keywords.toLowerCase().includes(q) ||
-            b.description.toLowerCase().includes(q),
-        );
+            b.description.toLowerCase().includes(q)
+          );
+        });
       }
 
       if (section === 'novos') {
@@ -530,6 +536,15 @@ async function startServer() {
         enriched = [...enriched].sort((a, b) => b.readCount - a.readCount);
       } else if (section === 'recomendados') {
         enriched = enriched.filter((b) => b.recommendations.length > 0);
+      } else if (section === 'leitura-diaria') {
+        enriched = enriched.filter((b) => DAILY_READING_SET.has(b.category));
+      } else if (req.user?.grade) {
+        const userGrade = req.user.grade;
+        enriched = [...enriched].sort((a, b) => {
+          const aMatch = a.grade === userGrade ? 0 : 1;
+          const bMatch = b.grade === userGrade ? 0 : 1;
+          return aMatch - bMatch;
+        });
       }
 
       res.json({ books: enriched });

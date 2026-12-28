@@ -13,7 +13,7 @@ export const users = pgTable('users', {
   studentNumber: text('student_number').notNull().unique(),
   fullName: text('full_name').notNull(),
   role: text('role').notNull().default('aluno'), // 'aluno' | 'professor' | 'admin'
-  grade: text('grade'), // '7.ª' .. '12.ª' or null for staff
+  grade: text('grade'), // '8.ª' .. '12.ª' or null for staff
   passwordHash: text('password_hash').notNull(),
   active: boolean('active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),

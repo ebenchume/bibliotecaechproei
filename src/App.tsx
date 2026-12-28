@@ -17,7 +17,7 @@ import { apiFetch, setAuthToken } from './lib/api.ts';
 import { listOfflineBooks } from './lib/offlineStore.ts';
 import { AuthPage } from './components/AuthPage.tsx';
 import { HomePage } from './components/HomePage.tsx';
-import { CatalogPage } from './components/CatalogPage.tsx';
+import { CatalogPage, type CatalogMode, type CatalogSection } from './components/CatalogPage.tsx';
 import { BookDetailPage } from './components/BookDetailPage.tsx';
 import { PdfReaderPage } from './components/PdfReaderPage.tsx';
 import { MyBooksPage } from './components/MyBooksPage.tsx';
@@ -35,7 +35,9 @@ export default function App() {
 
   const [selectedBookId, setSelectedBookId] = useState<number | null>(null);
   const [catalogInitialQuery, setCatalogInitialQuery] = useState('');
-  const [catalogInitialGrade, setCatalogInitialGrade] = useState('Todas');
+  const [catalogInitialGrade, setCatalogInitialGrade] = useState<string | undefined>(undefined);
+  const [catalogInitialMode, setCatalogInitialMode] = useState<CatalogMode>('classes');
+  const [catalogInitialSection, setCatalogInitialSection] = useState<CatalogSection>('todos');
   const [previousRoute, setPreviousRoute] = useState<PageRoute>('catalogo');
 
   const refreshOfflineList = useCallback(async () => {
@@ -116,9 +118,16 @@ export default function App() {
     setRoute('leitor');
   };
 
-  const handleGoToCatalog = (filters?: { q?: string; grade?: string }) => {
+  const handleGoToCatalog = (filters?: {
+    q?: string;
+    grade?: string;
+    mode?: CatalogMode;
+    section?: CatalogSection;
+  }) => {
     setCatalogInitialQuery(filters?.q ?? '');
-    setCatalogInitialGrade(filters?.grade ?? 'Todas');
+    setCatalogInitialGrade(filters?.grade);
+    setCatalogInitialMode(filters?.mode ?? 'classes');
+    setCatalogInitialSection(filters?.section ?? 'todos');
     setRoute('catalogo');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -231,11 +240,14 @@ export default function App() {
           />
         ) : route === 'catalogo' ? (
           <CatalogPage
-            key={`${catalogInitialQuery}-${catalogInitialGrade}`}
+            key={`${catalogInitialQuery}-${catalogInitialGrade ?? 'default'}-${catalogInitialMode}-${catalogInitialSection}`}
+            user={user}
             books={books}
             offlineIds={offlineIds}
             initialQuery={catalogInitialQuery}
             initialGrade={catalogInitialGrade}
+            initialMode={catalogInitialMode}
+            initialSection={catalogInitialSection}
             onOpenBook={handleOpenBook}
           />
         ) : route === 'livro' && selectedBook ? (

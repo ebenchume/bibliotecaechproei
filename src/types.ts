@@ -132,7 +132,7 @@ export type PageRoute =
   | 'painel'
   | 'contactos';
 
-export const GRADES = ['7.ª', '8.ª', '9.ª', '10.ª', '11.ª', '12.ª'] as const;
+export const GRADES = ['8.ª', '9.ª', '10.ª', '11.ª', '12.ª'] as const;
 
 export const SUBJECTS = [
   'Português',
@@ -154,6 +154,17 @@ export const CATEGORIES = [
   'Poesia',
   'Cultura Geral',
 ] as const;
+
+export const DAILY_READING_CATEGORIES = [
+  'Romances',
+  'Contos',
+  'Poesia',
+  'Cultura Geral',
+] as const;
+
+export function isDailyReadingCategory(category: string): boolean {
+  return (DAILY_READING_CATEGORIES as readonly string[]).includes(category);
+}
 
 export const LICENSE_TYPES = [
   'Domínio público',
