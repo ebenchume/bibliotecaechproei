@@ -1,0 +1,6 @@
+{
+  "name": "Biblioteca Online – Escola Secundária echpro, ei",
+  "description": "Biblioteca digital escolar da Escola Secundária echpro, ei em Massinga, Inhambane, Moçambique, com catálogo por classe e disciplina, leitor de PDF integrado e leitura sem internet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

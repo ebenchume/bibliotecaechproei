@@ -1,0 +1,236 @@
+import { useState, type FormEvent } from 'react';
+import { ArrowRight, Search } from 'lucide-react';
+import { GRADES, type BookItem, type User } from '../types.ts';
+import { BookCard } from './BookCard.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
+
+interface HomePageProps {
+  user: User;
+  books: BookItem[];
+  offlineIds: Set<number>;
+  onOpenBook: (bookId: number) => void;
+  onReadBook: (bookId: number) => void;
+  onGoToCatalog: (filters?: { q?: string; grade?: string }) => void;
+}
+
+export function HomePage({
+  user,
+  books,
+  offlineIds,
+  onOpenBook,
+  onReadBook,
+  onGoToCatalog,
+}: HomePageProps) {
+  const [searchText, setSearchText] = useState('');
+
+  const handleSearch = (e: FormEvent) => {
+    e.preventDefault();
+    onGoToCatalog({ q: searchText.trim() });
+  };
+
+  const inProgressBooks = books.filter((b) => b.lastPage > 0).slice(0, 3);
+  const newBooks = books.filter((b) => b.isNew).slice(0, 4);
+  const popularBooks = [...books].sort((a, b) => b.readCount - a.readCount).slice(0, 4);
+  const recommendedBooks = books.filter((b) => b.recommendations.length > 0).slice(0, 4);
+
+  const firstName = user.fullName.split(' ')[0] || user.fullName;
+
+  return (
+    <div className="space-y-10">
+      {/* Compact welcoming hero with direct search */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 lg:p-10">
+        <div className="max-w-3xl">
+          <p className="text-sm font-medium text-blue-700">
+            Olá, {firstName}
+            {user.grade ? ` · ${user.grade} Classe` : ''}
+          </p>
+          <h1 className="mt-1.5 text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-900">
+            O que deseja ler hoje na Biblioteca echpro, ei?
+          </h1>
+          <p className="mt-2.5 text-base text-slate-600">
+            Pesquise por título, autor, disciplina ou palavra-chave e abra qualquer livro em PDF sem sair da página.
+          </p>
+
+          <form onSubmit={handleSearch} className="mt-6 flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Ex.: Física, Contos, Álgebra, Inhambane..."
+                className="w-full min-h-[48px] rounded-lg border border-slate-300 bg-slate-50 pl-11 pr-4 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:bg-white focus:ring-2 focus:ring-blue-700/20 outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="min-h-[48px] rounded-lg bg-blue-700 px-6 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Procurar livros
+            </button>
+          </form>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-500 mr-1">Acesso por classe:</span>
+            {GRADES.map((grade) => (
+              <button
+                key={grade}
+                type="button"
+                onClick={() => onGoToCatalog({ grade })}
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 whitespace-nowrap cursor-pointer"
+              >
+                {grade}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Continue reading */}
+      {inProgressBooks.length > 0 && (
+        <section>
+          <div className="flex items-end justify-between gap-4 mb-4">
+            <h2 className="text-xl font-bold text-slate-900">Continuar a ler</h2>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {inProgressBooks.map((book) => {
+              const pct = Math.min(
+                100,
+                Math.round((book.lastPage / Math.max(1, book.pageCount)) * 100),
+              );
+              return (
+                <div
+                  key={book.id}
+                  className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4"
+                >
+                  <img
+                    src={book.coverUrl}
+                    alt={book.title}
+                    referrerPolicy="no-referrer"
+                    className="h-24 w-18 shrink-0 rounded-lg object-cover bg-blue-900"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-blue-700 font-medium">
+                      {book.grade} · {book.subject}
+                    </p>
+                    <h3 className="mt-0.5 text-sm font-bold text-slate-900 truncate">
+                      {book.title}
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                      Página {book.lastPage} de {book.pageCount} ({pct}%)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onReadBook(book.id)}
+                      className="mt-2.5 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-900 cursor-pointer"
+                    >
+                      Retomar leitura
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Recomendados pelo professor */}
+      <section>
+        <div className="flex items-end justify-between gap-4 mb-4">
+          <h2 className="text-xl font-bold text-slate-900">Recomendados pelo professor</h2>
+          <button
+            type="button"
+            onClick={() => onGoToCatalog()}
+            className="text-sm font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ver catálogo
+          </button>
+        </div>
+        {recommendedBooks.length > 0 ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
+            {recommendedBooks.map((book) => (
+              <div key={book.id} className="flex flex-col gap-2">
+                <BookCard
+                  book={book}
+                  isOfflineReady={offlineIds.has(book.id)}
+                  onOpen={onOpenBook}
+                />
+                {book.recommendations[0] && (
+                  <p className="text-xs text-slate-600 px-1 line-clamp-2">
+                    <span className="font-semibold text-slate-800">
+                      {book.recommendations[0].teacherName}
+                    </span>
+                    : {book.recommendations[0].note || `Recomendado para ${book.recommendations[0].grade} (${book.recommendations[0].subject}).`}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
+            Os professores podem recomendar títulos para cada classe e disciplina no Painel.
+          </div>
+        )}
+      </section>
+
+      {/* Novos */}
+      <section>
+        <div className="flex items-end justify-between gap-4 mb-4">
+          <h2 className="text-xl font-bold text-slate-900">Novos</h2>
+          <button
+            type="button"
+            onClick={() => onGoToCatalog()}
+            className="text-sm font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Ver todos
+          </button>
+        </div>
+        {newBooks.length > 0 ? (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
+            {newBooks.map((book) => (
+              <BookCard
+                key={book.id}
+                book={book}
+                isOfflineReady={offlineIds.has(book.id)}
+                onOpen={onOpenBook}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-slate-600">Sem novos livros nesta semana.</p>
+        )}
+      </section>
+
+      {/* Mais lidos */}
+      <section>
+        <div className="flex items-end justify-between gap-4 mb-4">
+          <h2 className="text-xl font-bold text-slate-900">Mais lidos</h2>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
+          {popularBooks.map((book) => (
+            <BookCard
+              key={book.id}
+              book={book}
+              isOfflineReady={offlineIds.has(book.id)}
+              onOpen={onOpenBook}
+            />
+          ))}
+        </div>
+      </section>
+
+      {/* Gentle PWA offline prompt */}
+      <section className="rounded-2xl border border-blue-200 bg-blue-50/70 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">
+            Leve a biblioteca para o seu telemóvel
+          </h2>
+          <p className="mt-1 text-sm text-slate-700 max-w-xl">
+            Instale a aplicação e guarde os seus livros preferidos para continuar a ler mesmo quando a internet estiver fraca ou indisponível.
+          </p>
+        </div>
+        <PWAInstallButton />
+      </section>
+    </div>
+  );
+}
