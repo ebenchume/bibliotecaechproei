@@ -101,8 +101,8 @@ export async function apiFetch<T = unknown>(
 
   if (!res.ok) {
     let message = '';
+    const contentType = res.headers.get('content-type') || '';
     try {
-      const contentType = res.headers.get('content-type') || '';
       if (contentType.includes('application/json')) {
         const data = await res.json();
         if (data && typeof data.error === 'string' && data.error.trim()) {
@@ -111,6 +111,20 @@ export async function apiFetch<T = unknown>(
       }
     } catch {
       // Ignore JSON parse errors on non-JSON responses
+    }
+    if (!message && res.status === 405) {
+      const serverHeader = res.headers.get('server') || '';
+      const allowHeader = res.headers.get('allow') || '';
+      const details = [
+        typeof window !== 'undefined' ? `host: ${window.location.host}` : '',
+        contentType ? `tipo: ${contentType.split(';')[0]}` : '',
+        serverHeader ? `srv: ${serverHeader}` : '',
+        allowHeader ? `allow: ${allowHeader}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const baseMsg = describeNonJsonHttpError(res.status, url);
+      throw new ApiError(details ? `${baseMsg} [${details}]` : baseMsg, res.status, true);
     }
     throw new ApiError(
       message || describeNonJsonHttpError(res.status, url),
